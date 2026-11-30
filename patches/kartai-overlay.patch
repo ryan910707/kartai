@@ -1,0 +1,1219 @@
+diff --git a/client/src/app/frame-loop.ts b/client/src/app/frame-loop.ts
+index 625eb20b..18ba32fd 100644
+--- a/client/src/app/frame-loop.ts
++++ b/client/src/app/frame-loop.ts
+@@ -1,3 +1,4 @@
++import { trueReplayOf } from "../kartai/true-replay";
+ import { schedulePresentationFrame, type PresentationLoopPresenter } from "./presentation-scheduler";
+ 
+ export interface PresentationFrame {
+@@ -156,8 +157,17 @@ export function renderPresentationFrame(
+     if (advances) {
+       host.workProfiler?.mark("prep", dependencies.nowMs());
+       presenter.stages.enter();
+-      const frame = { nowMs, rawMs: nowMs };
+-      presenter.stages.update(frame);
++      // kartai 真實回放: fixed physics frames on a virtual clock (kartai/true-replay.ts).
++      const trueReplay = trueReplayOf(host.session);
++      if (trueReplay) {
++        for (const virtualMs of trueReplay.virtualFrames(nowMs)) {
++          presenter.frameTimeSeconds = trueReplay.frameMs / 1000;
++          presenter.stages.update({ nowMs: virtualMs, rawMs: virtualMs });
++        }
++      } else {
++        const frame = { nowMs, rawMs: nowMs };
++        presenter.stages.update(frame);
++      }
+     }
+     if (presents) {
+       presenter.stages.render();
+diff --git a/client/src/kartai/key-overlay.test.ts b/client/src/kartai/key-overlay.test.ts
+new file mode 100644
+index 00000000..f7b9120d
+--- /dev/null
++++ b/client/src/kartai/key-overlay.test.ts
+@@ -0,0 +1,21 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { kartaiStateAt, parseKartaiKeyLog } from "./key-overlay";
++
++test("kartai key log: parse the description and look up held keys by time", () => {
++  const log = parseKartaiKeyLog('KARTAI_KEYS/1 {"dt":32,"k":[0,0,7008,4,9000,13],"e":[7008,1]}');
++  assert.ok(log);
++  assert.equal(kartaiStateAt(log, 0), 0);
++  assert.equal(kartaiStateAt(log, 7000), 0);
++  assert.equal(kartaiStateAt(log, 7008), 4);      // ← + ↑
++  assert.equal(kartaiStateAt(log, 8999), 4);
++  assert.equal(kartaiStateAt(log, 9000), 13);     // ← + ↑ + drift
++  assert.equal(kartaiStateAt(log, 99999), 13);
++});
++
++test("kartai key log: ordinary replays have no overlay", () => {
++  assert.equal(parseKartaiKeyLog(""), undefined);
++  assert.equal(parseKartaiKeyLog(undefined), undefined);
++  assert.equal(parseKartaiKeyLog("一般的錄像說明"), undefined);
++  assert.equal(parseKartaiKeyLog("KARTAI_KEYS/1 {broken"), undefined);
++});
+diff --git a/client/src/kartai/key-overlay.ts b/client/src/kartai/key-overlay.ts
+new file mode 100644
+index 00000000..72eddf11
+--- /dev/null
++++ b/client/src/kartai/key-overlay.ts
+@@ -0,0 +1,143 @@
++/**
++ * kartai key overlay: while a replay is watched (OB 观看), show the keys the
++ * AI held and its start boost / mini boost / nitro / wall-hit moments.
++ *
++ * The key log travels inside the .ksv itself, in the header's `description`
++ * text, written by kartai (kartai/sim/ksv.ts):
++ *
++ *   KARTAI_KEYS/1 {"dt":32,"k":[t, state, …],"e":[t, events, …]}
++ *   KARTAI_KEYS/2 the same plus the recipe for the true replay (replay-core.ts)
++ *
++ * Times are on the ghost timeline (the countdown starts at 0, GO is 7000 ms),
++ * the same clock the replay viewer plays (ReplayClock.current).
++ * state = steer + 3·throttle + 9·drift + 18·boost
++ *   steer 0 none / 1 left / 2 right; throttle 0 none / 1 forward / 2 brake.
++ * events bits: 1 start boost, 2 mini boost, 4 nitro, 8 wall hit, 16 drift start,
++ * 32 gauge full (a nitro gained).
++ * A .ksv without the prefix (any normal replay) shows no overlay.
++ */
++import { decodeKsvFile } from "../game/ghost/ksv-codec";
++import { ksvCompression } from "../codecs/ksv-compression";
++
++export type { KartaiKeyLog } from "./replay-core";
++import { keyStateAt, parseKeyLog, type KartaiKeyLog } from "./replay-core";
++
++/** The key log (KARTAI_KEYS/1 or /2) of a description, or undefined for a normal replay. */
++export const parseKartaiKeyLog = parseKeyLog;
++
++/** Read the key log from .ksv bytes, or undefined for a replay without one. */
++export function readKartaiKeyLog(ksv: Uint8Array, trackId: string): KartaiKeyLog | undefined {
++  const preferred = trackId.toLowerCase() === "transformer_r02" ? 3000 : 1500;
++  for (const zCeiling of [preferred, preferred === 1500 ? 3000 : 1500]) {
++    try {
++      return parseKartaiKeyLog(decodeKsvFile(ksv, zCeiling, ksvCompression).description);
++    } catch { /* try the other z ceiling */ }
++  }
++  return undefined;
++}
++
++/** Held keys at `timeMs`: the last change at or before it. */
++export const kartaiStateAt = keyStateAt;
++
++const EVENT_LABELS: Array<[number, string, string]> = [
++  [1, "起步加速", "#38d39f"],
++  [2, "小噴", "#4fb3ff"],
++  [4, "氮氣", "#c38bff"],
++  [16, "甩尾", "#ffb347"],
++  [32, "集滿", "#ffd23f"],
++  [8, "撞牆", "#ff5d5d"],
++];
++const EVENT_SHOW_MS = 700;
++
++const STYLE = `
++.kartai-keys { position: absolute; left: 24px; top: 50%; transform: translateY(-50%); z-index: 50;
++  pointer-events: none; font: 600 14px/1 system-ui, sans-serif; color: #fff;
++  background: rgba(10, 16, 28, 0.55); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
++.kartai-keys .title { font-size: 11px; letter-spacing: .08em; opacity: .7; text-align: center; }
++.kartai-keys .arrows { display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(2, 44px); gap: 4px; }
++.kartai-keys .key { display: grid; place-items: center; border-radius: 6px; border: 2px solid rgba(255,255,255,.35);
++  background: rgba(255,255,255,.08); transition: background 40ms, border-color 40ms; }
++.kartai-keys .key.on { background: #ffd23f; border-color: #ffd23f; color: #1a1a1a; }
++.kartai-keys .up { grid-column: 2; grid-row: 1; }
++.kartai-keys .left { grid-column: 1; grid-row: 2; }
++.kartai-keys .down { grid-column: 2; grid-row: 2; }
++.kartai-keys .right { grid-column: 3; grid-row: 2; }
++.kartai-keys .mods { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
++.kartai-keys .mods .key { height: 32px; font-size: 13px; }
++.kartai-keys .mods .key.on.drift { background: #ffb347; border-color: #ffb347; }
++.kartai-keys .mods .key.on.nitro { background: #c38bff; border-color: #c38bff; }
++.kartai-keys .events { display: grid; gap: 4px; min-height: 22px; }
++.kartai-keys .event { border-radius: 4px; padding: 4px 6px; text-align: center; color: #111; }
++`;
++
++export interface KartaiKeyOverlay { dispose(): void }
++
++/** Mount the overlay on `root` and follow `nowMs()` (the replay clock) every frame. */
++export function mountKartaiKeyOverlay(root: HTMLElement, log: KartaiKeyLog,
++  nowMs: () => number): KartaiKeyOverlay {
++  const style = document.createElement("style");
++  style.textContent = STYLE;
++  const panel = document.createElement("div");
++  panel.className = "kartai-keys";
++  panel.innerHTML = `
++    <div class="title">AI 按鍵</div>
++    <div class="arrows">
++      <div class="key up">↑</div><div class="key left">←</div>
++      <div class="key down">↓</div><div class="key right">→</div>
++    </div>
++    <div class="mods"><div class="key drift">漂移</div><div class="key nitro">氮氣</div></div>
++    <div class="events"></div>`;
++  if (getComputedStyle(root).position === "static") root.style.position = "relative";
++  root.append(style, panel);
++  const key = (name: string) => panel.querySelector<HTMLElement>(`.${name}`)!;
++  const keys = { up: key("up"), down: key("down"), left: key("left"), right: key("right"),
++    drift: key("drift"), nitro: key("nitro") };
++  const eventsBox = panel.querySelector<HTMLElement>(".events")!;
++
++  let lastState = -1;
++  let lastEvents = "";
++  let frame = 0;
++  const render = () => {
++    const time = nowMs();
++    const state = kartaiStateAt(log, time);
++    if (state !== lastState) {
++      lastState = state;
++      const steer = state % 3, throttle = Math.floor(state / 3) % 3;
++      const drift = Math.floor(state / 9) % 2, boost = Math.floor(state / 18) % 2;
++      keys.left.classList.toggle("on", steer === 1);
++      keys.right.classList.toggle("on", steer === 2);
++      keys.up.classList.toggle("on", throttle === 1);
++      keys.down.classList.toggle("on", throttle === 2);
++      keys.drift.classList.toggle("on", drift === 1);
++      keys.nitro.classList.toggle("on", boost === 1);
++    }
++    // Events in the last EVENT_SHOW_MS of replay time.
++    let bits = 0;
++    for (let i = 0; i < log.e.length; i += 2) {
++      const at = log.e[i]!;
++      if (at > time) break;
++      if (time - at <= EVENT_SHOW_MS) bits |= log.e[i + 1]!;
++    }
++    const shown = EVENT_LABELS.filter(([bit]) => bits & bit);
++    const signature = shown.map(([, label]) => label).join(",");
++    if (signature !== lastEvents) {
++      lastEvents = signature;
++      eventsBox.replaceChildren(...shown.map(([, label, color]) => {
++        const tag = document.createElement("div");
++        tag.className = "event";
++        tag.style.background = color;
++        tag.textContent = label;
++        return tag;
++      }));
++    }
++    frame = requestAnimationFrame(render);
++  };
++  frame = requestAnimationFrame(render);
++  return {
++    dispose() {
++      cancelAnimationFrame(frame);
++      panel.remove();
++      style.remove();
++    },
++  };
++}
+diff --git a/client/src/kartai/replay-core.ts b/client/src/kartai/replay-core.ts
+new file mode 100644
+index 00000000..8df10cf4
+--- /dev/null
++++ b/client/src/kartai/replay-core.ts
+@@ -0,0 +1,553 @@
++/**
++ * kartai race stepping, shared by the headless training environment
++ * (kartai/sim/env.ts imports this file) and the in-game true replay
++ * (kartai/true-replay.ts). One copy of the code drives both, so a race the AI
++ * ran in training replays in the browser frame for frame.
++ *
++ *   action (32 ms) → keys → DrivingInputAccumulator → vehicle commands
++ *   frame (16 ms)  → NormalRaceCoordinator.run → updateModeInventory → transform animation slot
++ *
++ * One action step holds the keys for `tickMs`, split into `tickMs / frameMs`
++ * physics frames. Keys change only on the first frame of a step.
++ */
++import { DrivingAction, DrivingInputAccumulator } from "../input/driving-input";
++
++// ---------------------------------------------------------------- actions
++
++/**
++ * Action layout. IDs are fixed: new options are only ever appended so older
++ * models keep working.
++ *   steer:    0 none, 1 left, 2 right
++ *   throttle: 0 none, 1 forward, 2 brake/reverse
++ *   drift:    0 released, 1 held
++ *   boost:    0 released, 1 held (a boost fires on the press)
++ */
++export interface KartAction { steer: number; throttle: number; drift: number; boost: number }
++export const ACTION_DIMS = [3, 3, 2, 2] as const;
++export const NEUTRAL_ACTION: KartAction = { steer: 0, throttle: 0, drift: 0, boost: 0 };
++
++export function actionFromArray(values: ArrayLike<number>): KartAction {
++  return { steer: values[0]!, throttle: values[1]!, drift: values[2]!, boost: values[3]! };
++}
++
++/** The key-log state number of an action: steer + 3·throttle + 9·drift + 18·boost. */
++export function actionState(action: KartAction): number {
++  return action.steer + 3 * action.throttle + 9 * action.drift + 18 * action.boost;
++}
++
++export function actionFromState(state: number): KartAction {
++  return { steer: state % 3, throttle: Math.floor(state / 3) % 3, drift: Math.floor(state / 9) % 2,
++    boost: Math.floor(state / 18) % 2 };
++}
++
++// ---------------------------------------------------------------- race timeline
++
++/**
++ * Countdown of an official race (timeattack/lifecycle.ts): GO comes 7 s after
++ * the race begins, the kart is locked until then, and a forward press or
++ * release within ±100 ms of GO starts the start boost. Ghost recordings run
++ * on this timeline, so GO is at 7000 ms in a .ksv.
++ */
++export const COUNTDOWN_MS = 7000;
++export const START_BOOST_WINDOW_MS = 100;
++
++// ---------------------------------------------------------------- input
++
++type Held = Record<"left" | "right" | "forward" | "reverse" | "drift" | "boost", boolean>;
++
++function heldKeys(action: KartAction): Held {
++  return {
++    left: action.steer === 1,
++    right: action.steer === 2,
++    forward: action.throttle === 1,
++    reverse: action.throttle === 2,
++    drift: action.drift === 1,
++    boost: action.boost === 1,
++  };
++}
++
++/**
++ * Turns an action into the key presses a player makes and routes them through
++ * KartSim's own input accumulator and time-attack command handling
++ * (timeattack/driving-input-bridge.ts for a keyboard player: no touch
++ * auto-forward, no gamepad, nitro-seamless off).
++ */
++export class InputBridge {
++  readonly accumulator = new DrivingInputAccumulator();
++  private held: Held = heldKeys(NEUTRAL_ACTION);
++  /** Commands the vehicle received this step, for logging and tests. */
++  readonly commandLog: string[] = [];
++  /**
++   * Mini boosts (小噴) started this step. The engine starts one when the
++   * forward key goes down while the post-drift window is open
++   * (driftLifecycleB50 > 0), and closes the window when it does.
++   */
++  miniBoosts = 0;
++  /** Start boosts (起步加速) started this step. */
++  startBoosts = 0;
++  /** Nitro boosters spent this step (a booster press that used a slot). */
++  boostUses = 0;
++  /** Drifts started this step. */
++  driftStarts = 0;
++  /** True while the race clock is within ±100 ms of GO (isStartBoosterWindow). */
++  startBoostWindow = false;
++
++  constructor(private readonly kart: any) {}
++
++  /** The snapshot the physics reads each frame (one reused object). */
++  snapshot(): any { return this.accumulator.snapshot(); }
++
++  /** Release every key without sending commands (used on reset). */
++  clear(): void {
++    this.accumulator.cancel();
++    this.held = heldKeys(NEUTRAL_ACTION);
++  }
++
++  /** Press and release keys so the held set matches `action`. */
++  apply(action: KartAction): void {
++    this.commandLog.length = 0;
++    this.miniBoosts = 0;
++    this.startBoosts = 0;
++    this.boostUses = 0;
++    this.driftStarts = 0;
++    const next = heldKeys(action);
++    const A = DrivingAction as Record<string, number>;
++    const keyAction: Record<keyof Held, number> = {
++      left: A.SteerLeft!, right: A.SteerRight!, forward: A.Forward!,
++      reverse: A.Reverse!, drift: A.Drift!, boost: A.UseItemOrBooster!,
++    };
++    // Releases first, then presses. Steering goes before drift so pressing
++    // both in one step starts a drift, as a player's chord would.
++    const order: (keyof Held)[] = ["left", "right", "drift", "forward", "reverse", "boost"];
++    const events: { action: number; down: boolean }[] = [];
++    for (const key of order)
++      if (this.held[key] && !next[key]) events.push({ action: keyAction[key], down: false });
++    for (const key of order)
++      if (!this.held[key] && next[key]) events.push({ action: keyAction[key], down: true });
++    this.held = next;
++    if (events.length > 0)
++      (this.accumulator as any).dispatch(events, (effect: any) => this.route(effect));
++  }
++
++  private tryStartBoost(): void {
++    if (!this.startBoostWindow) return;
++    const before = this.kart.runtime.physicsState;
++    this.kart.startRaceBooster();
++    if (before !== 1 && this.kart.runtime.physicsState === 1) this.startBoosts += 1;
++  }
++
++  /** routeBaseDrivingCommand + routeTimeAttackRaceCommand for the racing phase. */
++  private route(command: { kind: string }): void {
++    this.commandLog.push(command.kind);
++    const snapshot = this.snapshot();
++    switch (command.kind) {
++      case "drift-start":
++        this.driftStarts += 1;
++        this.kart.handleDrivingCommand(command, snapshot);
++        return;
++      case "drift-stop":
++      case "reverse-down":
++      case "reverse-up":
++        this.kart.handleDrivingCommand(command, snapshot);
++        return;
++      case "forward-up":
++        this.kart.handleDrivingCommand(command, snapshot);
++        this.tryStartBoost();
++        return;
++      case "forward-down": {
++        const windowOpen = this.kart.runtime.driftLifecycleB50 > 0;
++        this.kart.handleDrivingCommand(command, snapshot);
++        if (windowOpen && this.kart.runtime.physicsState === 2) this.miniBoosts += 1;
++        this.tryStartBoost();
++        this.kart.startPlayBooster(snapshot);
++        return;
++      }
++      case "use-item-or-booster": {
++        const filled = () => this.kart.runtime.speedSlots.filter((slot: number) => slot >= 0).length;
++        const before = filled();
++        this.kart.handleDrivingCommand(command, snapshot);
++        if (filled() < before) this.boostUses += 1;
++        return;
++      }
++      case "instant-acceleration":
++      case "reorder-items":
++        this.kart.handleDrivingCommand(command, snapshot);
++        return;
++    }
++  }
++}
++
++// ---------------------------------------------------------------- transform animation
++
++/** A kart's visual settings that the physics depends on (from its param.xml). */
++export interface KartVisual {
++  /** Ms the kart takes to transform (0 = the animation clip's own length). */
++  transformTime: number;
++  /** Above this speed (km/h) the kart transforms and may charge by speed. */
++  autoChargeLowSpeed: number;
++  isTransformAutoCharge: boolean;
++  wheelPosition: number;
++  driftGaugeReset: boolean;
++}
++
++const CLIP_FALLBACK_MS = 300;
++const NEXT_STATE: Record<number, number | undefined> = { 1: 2, 6: 2, 3: 0, 4: 5 };
++
++export interface AnimationInput {
++  physicsState: number;
++  displaySpeedKmh: number;
++  dualMode: number;
++}
++
++/**
++ * The kart transform animation, which feeds back into the physics.
++ *
++ * In the game, the kart model's animation (generated/library.js class `vh`)
++ * runs every frame from the physics' animation input and writes its state
++ * back with `setAnimationSlot`. While the slot is 2, 4, 5 or 6 (transformed),
++ * a transform-booster kart boosts with `transAccelFactor` instead of
++ * `boostAccelFactor` (driving/continuous-motion.ts). This class reproduces
++ * the state machine on the race clock (training has no kart model; the true
++ * replay uses it too so the thrust matches training):
++ *
++ *   0 normal → 1 transforming (transformTime ms) → 2 transformed
++ *   2 → 3 transforming back → 0 (clip length; physics treats 1 and 3 like 0)
++ *   dual booster: 2 → 4 → 5 (dual transformed) → 6 → 2
++ *
++ * "Charging" (transform) is on while speed > autoChargeLowSpeed (when the
++ * kart auto-charges) or while boosting (physicsState 3–11), as in
++ * world/kart-presentation-view.ts `updateAnimation`. A state that ends on its
++ * clip's own length ends after CLIP_FALLBACK_MS; entering dual use is
++ * triggered when physicsState becomes 10.
++ */
++export class TransformAnimation {
++  state = 0;
++  private enteredAt = 0;
++  private durationOverride = 0;
++  private previousPhysicsState = 0;
++
++  constructor(private readonly visual: KartVisual, private readonly enabled: boolean) {}
++
++  reset(nowMs: number): void {
++    this.enter(0, nowMs, 0);
++    this.previousPhysicsState = 0;
++  }
++
++  /** One frame: returns the animation slot to write back into the physics. */
++  update(nowMs: number, input: AnimationInput | undefined): number {
++    if (!this.enabled) return 0;
++    if (input) {
++      const charging =
++        (this.visual.isTransformAutoCharge && input.displaySpeedKmh > this.visual.autoChargeLowSpeed) ||
++        (input.physicsState > 2 && input.physicsState < 12);
++      this.updateDual(nowMs, charging, input.dualMode, input.physicsState);
++      if (charging && (this.state === 0 || this.state === 3)) this.enter(1, nowMs, this.visual.transformTime);
++      else if (!charging && (this.state === 1 || this.state === 2)) this.enter(3, nowMs, 0);
++      if (input.physicsState === 10 && this.previousPhysicsState !== 10 && this.state < 4)
++        this.enter(4, nowMs, 1);                     // enterDualUse
++      this.previousPhysicsState = input.physicsState;
++    }
++    return this.advance(nowMs);
++  }
++
++  private updateDual(nowMs: number, charging: boolean, dualMode: number, physicsState: number): void {
++    if (dualMode === 1 || dualMode === 2) {
++      if (charging && this.state === 2) this.enter(4, nowMs, this.visual.transformTime);
++      return;
++    }
++    if (physicsState !== 10 && (this.state === 4 || this.state === 5)) this.enter(6, nowMs, 0);
++  }
++
++  private advance(nowMs: number): number {
++    const duration = this.durationOverride > 0 ? this.durationOverride : CLIP_FALLBACK_MS;
++    const next = NEXT_STATE[this.state];
++    if (next !== undefined && nowMs - this.enteredAt >= duration) this.enter(next, nowMs, 0);
++    return this.state;
++  }
++
++  private enter(state: number, nowMs: number, durationOverride: number): void {
++    this.state = state;
++    this.enteredAt = nowMs;
++    this.durationOverride = durationOverride > 0 ? durationOverride : 0;
++  }
++
++  /** The physics boosts with transAccelFactor in these slots. */
++  static isTransformed(slot: number): boolean {
++    return slot === 2 || slot === 4 || slot === 5 || slot === 6;
++  }
++}
++
++// ---------------------------------------------------------------- stepping
++
++export interface StepperOptions {
++  /** Physics frame length (ms). 16 since 2026-11-30; 32 = one frame per step (older replays). */
++  frameMs: number;
++  /** Action length (ms); a multiple of frameMs. */
++  tickMs: number;
++  visual: KartVisual;
++  /** Laps of a full race; a frame whose route lap goes past it finishes the race. */
++  laps: number;
++}
++
++export interface StepResult {
++  /** Route state after the last frame. */
++  route: any;
++  /** Full drift gauges turned into a nitro during the step, and whether one found both slots full. */
++  gaugeFills: number;
++  wastedFill: boolean;
++  /** A side wall was touched at the end of any frame of the step. */
++  wallHit: boolean;
++  /** Episode clock (ms) at which the race counts as finished, if it finished in this step. */
++  finishClockMs?: number;
++}
++
++/**
++ * Runs a kart through a race on a fixed clock. `clockMs` is the episode
++ * timeline (0 = start of the countdown for an official race, GO = 7000);
++ * `nowMs` is the physics clock (any origin; only differences matter).
++ */
++export class RaceStepper {
++  readonly input: InputBridge;
++  readonly animation: TransformAnimation;
++  clockMs = 0;
++  nowMs = 0;
++  official = true;
++  /** False while an official race is still in its countdown. */
++  released = true;
++  /** Slot written into the physics by the last frame. */
++  animationSlot = 0;
++  /** The animation input the last frame consumed (the true replay hands it to the kart view). */
++  lastAnimationInput: AnimationInput | undefined;
++  /** Episode clock of the finish (see finish rule in frame()), once finished. */
++  finishClockMs: number | undefined;
++  private frameIndex = 0;
++
++  constructor(readonly kart: any, public coordinator: any, readonly options: StepperOptions) {
++    if (options.tickMs % options.frameMs !== 0) throw new Error("tickMs 必須是 frameMs 的整數倍");
++    this.input = new InputBridge(kart);
++    this.animation = new TransformAnimation(options.visual, kart.tuning.useTransformBooster === true);
++  }
++
++  get framesPerStep(): number { return this.options.tickMs / this.options.frameMs; }
++  /** Milliseconds until GO (≤ 0 once the race has started; always ≤ 0 for practice runs). */
++  get msToGo(): number { return this.official ? COUNTDOWN_MS - this.clockMs : -this.clockMs; }
++
++  /** Start the clocks after the kart has been placed (the caller resets the kart and route). */
++  begin(nowMs: number, official: boolean): void {
++    this.official = official;
++    this.clockMs = 0;
++    this.nowMs = nowMs;
++    this.frameIndex = 0;
++    this.finishClockMs = undefined;
++    this.input.clear();
++    this.kart.setRaceMotionLocked(official);
++    this.released = !official;
++    this.kart.synchronizeClock(nowMs);
++    this.animation.reset(nowMs);
++    this.animationSlot = 0;
++    this.lastAnimationInput = undefined;
++    this.kart.setAnimationSlot(0);
++  }
++
++  /** Whether the next frame is the first of an action step (keys may change). */
++  get atStepBoundary(): boolean { return this.frameIndex % this.framesPerStep === 0; }
++
++  /**
++   * One physics frame in the time-attack order: at the new time, release the
++   * race if GO has come, apply the keys (only on the first frame of a step;
++   * the start-boost window is checked at that time), run the physics and
++   * route, turn a full gauge into a nitro, and write the animation slot back.
++   *
++   * Finish rule: the game's lifecycle checks the lap of the route state left
++   * by the previous frame, so the race finishes at the clock of the frame
++   * after the one that crossed the line (crossing frame + frameMs).
++   */
++  frame(action: KartAction | undefined, onKeys?: () => void):
++    { route: any; schedule: any; gaugeFilled: boolean; slotsWereFull: boolean } {
++    const frameMs = this.options.frameMs;
++    this.clockMs += frameMs;
++    this.nowMs += frameMs;
++    if (!this.released && this.msToGo <= 0) {
++      this.released = true;
++      this.kart.setRaceMotionLocked(false);
++    }
++    if (action) {
++      this.input.startBoostWindow = this.official && Math.abs(this.msToGo) <= START_BOOST_WINDOW_MS;
++      this.input.apply(action);
++      onKeys?.();
++    }
++    this.frameIndex += 1;
++    const { route, schedule } = this.coordinator.run(this.nowMs, this.input.snapshot());
++    // What the time-attack loop does after the physics each frame:
++    // a full drift gauge becomes a nitro (timeattack/driving-loop.ts) …
++    const runtime = this.kart.runtime;
++    const slotsWereFull = !runtime.speedSlots.includes(-1);
++    const gaugeFilled = this.kart.updateModeInventory() === true;
++    // … and the kart model's animation writes its slot back (timeattack/stage-update.ts).
++    this.lastAnimationInput = this.kart.consumeKartAnimationInput();
++    this.animationSlot = this.animation.update(this.nowMs, this.lastAnimationInput);
++    this.kart.setAnimationSlot(this.animationSlot);
++    if (this.official && this.finishClockMs === undefined && route.lap > this.options.laps)
++      this.finishClockMs = this.clockMs + frameMs;
++    return { route, schedule, gaugeFilled, slotsWereFull };
++  }
++
++  /** One action step: `framesPerStep` frames, the keys set on the first. */
++  step(action: KartAction, onKeys?: () => void): StepResult {
++    const finishedBefore = this.finishClockMs !== undefined;
++    let gaugeFills = 0;
++    let wastedFill = false;
++    let wallHit = false;
++    let route: any;
++    for (let k = 0; k < this.framesPerStep; k++) {
++      const result = this.frame(k === 0 ? action : undefined, k === 0 ? onKeys : undefined);
++      route = result.route;
++      if (result.gaugeFilled) {
++        gaugeFills += 1;
++        if (result.slotsWereFull) wastedFill = true;
++      }
++      if (this.kart.runtime.collisionMotionHit === true) wallHit = true;
++    }
++    return { route, gaugeFills, wastedFill, wallHit,
++      finishClockMs: !finishedBefore ? this.finishClockMs : undefined };
++  }
++}
++
++// ---------------------------------------------------------------- key log (.ksv description)
++
++/**
++ * The AI's key presses and the settings needed to re-run its race, carried
++ * in the .ksv header's `description` text. KartSim keeps imported .ksv bytes
++ * as they are, so one file holds the ghost, the keys and the replay recipe.
++ * Times are on the ghost timeline (GO at 7000 ms).
++ *
++ *   KARTAI_KEYS/1 {"dt":32,"k":[t, state, …],"e":[t, events, …]}
++ *   KARTAI_KEYS/2 {… v1 …, "sim":{…}, "chk":[t, x, y, z, gauge, pending, …], "finish": ms}
++ *
++ * k: one pair per change of held keys; state = actionState(keys). The keys at
++ *    time t were applied in the step that ends at t.
++ * e: one pair per step with events (TRACE_EVENT bits).
++ * sim: kart, collision box, charger and frame settings of the run (v2).
++ * chk: checkpoints every CHECKPOINT_MS of position and gauge (v2), to verify a re-run.
++ */
++export const KEY_LOG_PREFIX_V1 = "KARTAI_KEYS/1 ";
++export const KEY_LOG_PREFIX = "KARTAI_KEYS/2 ";
++export const CHECKPOINT_MS = 500;
++export const CHECKPOINT_FIELDS = 6;
++
++export interface KartCollision {
++  rawHalfWidth: number; rawHalfLength: number; scaleX: number; scaleY: number; rawHeight: number;
++}
++
++export interface ReplaySimConfig {
++  kartId: number;
++  speedClass: number;
++  engineGrade: number;
++  visual: KartVisual;
++  collision: KartCollision;
++  charger: boolean;
++  frameMs: number;
++  tickMs: number;
++  laps: number;
++}
++
++export interface KartaiKeyLog {
++  /** Ms between steps. */
++  dt: number;
++  k: number[];
++  e: number[];
++  sim?: ReplaySimConfig;
++  chk?: number[];
++  /** Race time (ms) of the finish, when the run finished. */
++  finish?: number;
++}
++
++/** The placeholder collision box of runs before 2026-11-30 (KartSim's physics-test values). */
++export const PLACEHOLDER_COLLISION: KartCollision = { rawHalfWidth: 0.9, rawHalfLength: 1.5, scaleX: 1, scaleY: 1, rawHeight: 1 };
++
++export function encodeKeyLog(log: KartaiKeyLog): string {
++  return (log.sim ? KEY_LOG_PREFIX : KEY_LOG_PREFIX_V1) + JSON.stringify(log);
++}
++
++export function parseKeyLog(description: string | undefined): KartaiKeyLog | undefined {
++  if (!description) return undefined;
++  const prefix = description.startsWith(KEY_LOG_PREFIX) ? KEY_LOG_PREFIX
++    : description.startsWith(KEY_LOG_PREFIX_V1) ? KEY_LOG_PREFIX_V1 : undefined;
++  if (!prefix) return undefined;
++  try {
++    const log = JSON.parse(description.slice(prefix.length)) as KartaiKeyLog;
++    return Array.isArray(log.k) && Array.isArray(log.e) ? log : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++/** Held keys at `timeMs`: the last change at or before it. */
++export function keyStateAt(log: KartaiKeyLog, timeMs: number): number {
++  let low = 0;
++  let high = log.k.length / 2 - 1;
++  let state = 0;
++  while (low <= high) {
++    const mid = (low + high) >> 1;
++    if (log.k[mid * 2]! <= timeMs) { state = log.k[mid * 2 + 1]!; low = mid + 1; }
++    else high = mid - 1;
++  }
++  return state;
++}
++
++/** Records checkpoints while a race runs (one every CHECKPOINT_MS of episode clock). */
++export function checkpointDue(previousClockMs: number, clockMs: number): boolean {
++  return Math.floor(previousClockMs / CHECKPOINT_MS) !== Math.floor(clockMs / CHECKPOINT_MS);
++}
++
++export function checkpointOf(clockMs: number, kart: any): number[] {
++  const p = kart.body.position;
++  return [clockMs, p.x, p.y, p.z, kart.runtime.committedGauge, kart.runtime.pendingGauge];
++}
++
++/** Largest position difference (m) between a recorded and a re-run checkpoint. */
++export function checkpointDistance(recorded: number[], offset: number, rerun: number[]): number {
++  return Math.hypot(recorded[offset + 1]! - rerun[1]!, recorded[offset + 2]! - rerun[2]!,
++    recorded[offset + 3]! - rerun[3]!);
++}
++
++// ---------------------------------------------------------------- re-running a key log
++
++/** Feeds a recorded key log into a RaceStepper and checks its checkpoints. */
++export class KeyLogPlayer {
++  private chkIndex = 0;
++  /** Largest checkpoint position difference so far (m), and where it happened. */
++  maxDeviation = 0;
++  maxDeviationAtMs = 0;
++  checkpointsChecked = 0;
++
++  constructor(readonly log: KartaiKeyLog, readonly stepper: RaceStepper) {}
++
++  /** Keys for the step that ends at `endClockMs` (keys at t were applied in the step ending at t). */
++  actionForStepEnding(endClockMs: number): KartAction {
++    return actionFromState(keyStateAt(this.log, endClockMs));
++  }
++
++  /** One physics frame of the recorded race; checks a checkpoint when one falls on this frame. */
++  frame(): ReturnType<RaceStepper["frame"]> {
++    const s = this.stepper;
++    const action = s.atStepBoundary ? this.actionForStepEnding(s.clockMs + s.options.tickMs) : undefined;
++    const result = s.frame(action);
++    this.check();
++    return result;
++  }
++
++  private check(): void {
++    const chk = this.log.chk;
++    if (!chk) return;
++    const clock = this.stepper.clockMs;
++    while (this.chkIndex < chk.length && chk[this.chkIndex]! < clock) this.chkIndex += CHECKPOINT_FIELDS;
++    if (this.chkIndex >= chk.length || chk[this.chkIndex] !== clock) return;
++    const d = checkpointDistance(chk, this.chkIndex, checkpointOf(clock, this.stepper.kart));
++    this.checkpointsChecked += 1;
++    if (d > this.maxDeviation) { this.maxDeviation = d; this.maxDeviationAtMs = clock; }
++  }
++
++  /** Verify the first checkpoint (the placed start) without running a frame. */
++  checkStart(): void { this.check(); }
++}
+diff --git a/client/src/kartai/true-replay.ts b/client/src/kartai/true-replay.ts
+new file mode 100644
+index 00000000..d1b7f5a3
+--- /dev/null
++++ b/client/src/kartai/true-replay.ts
+@@ -0,0 +1,305 @@
++/**
++ * kartai 真實回放 (true replay): re-run an AI race from the key log in its
++ * .ksv, on the player's own race pipeline, so the screen is the game itself:
++ * dashboard and drift gauge, nitro slots, drift smoke and skid marks, wheels,
++ * chase camera and sound.
++ *
++ * How it stays identical to training:
++ *   - the race clock is virtual: every stage update advances exactly one
++ *     physics frame (sim.frameMs), however fast the display runs
++ *     (app/frame-loop.ts asks virtualFrames());
++ *   - the physics frames are run by replay-core.ts's RaceStepper, the same
++ *     code kartai trains with (timeattack/driving-loop.ts calls run());
++ *   - the kart is rebuilt with the run's own settings (spec tuning, collision
++ *     box, charger) and placed on the start line as kartai places it;
++ *   - keyboard input is ignored, nitro-seamless is off and the dual booster
++ *     auto-arms, as in training.
++ * Checkpoints recorded in training (KARTAI_KEYS/2) are compared every frame
++ * and the console shows 同步 ✓ or the deviation.
++ *
++ * It runs as a story race (selection.story) so the result is never saved as
++ * the player's record nor settled with the server.
++ */
++import { tr } from "../i18n/locale";
++import { bundledVehicleSpecCatalog } from "../physics/bundled";
++import { vehiclePhysicsParameters } from "../driving/physics-parameters";
++import type { ReadyOptions, ReadySelection } from "../timeattack/ready-flow";
++import type { ReadyHomeController } from "../timeattack/ready-home";
++import {
++  COUNTDOWN_MS, KeyLogPlayer, PLACEHOLDER_COLLISION, RaceStepper,
++  type KartaiKeyLog, type ReplaySimConfig,
++} from "./replay-core";
++import { mountKartaiKeyOverlay, type KartaiKeyOverlay } from "./key-overlay";
++
++/** Settings of v1 replays (before 2026-11-30): kart 1587, 32 ms frames, placeholder box, charger off. */
++function legacySim(log: KartaiKeyLog, laps: number): ReplaySimConfig {
++  return {
++    kartId: 1587, speedClass: 7, engineGrade: 9,
++    visual: { transformTime: 700, autoChargeLowSpeed: 120, isTransformAutoCharge: true,
++      wheelPosition: Math.fround(0.8), driftGaugeReset: true },
++    collision: { ...PLACEHOLDER_COLLISION }, charger: false, frameMs: 32, tickMs: log.dt, laps,
++  };
++}
++
++/** A checkpoint further off than this counts as out of sync. */
++const SYNC_TOLERANCE_M = 0.05;
++const SPEEDS = [0.25, 0.5, 1, 2];
++
++export class TrueReplay {
++  readonly sim: ReplaySimConfig;
++  speed = 1;
++  paused = false;
++  stepper: RaceStepper | undefined;
++  player: KeyLogPlayer | undefined;
++  private virtualNow: number | undefined;
++  private lastReal = 0;
++  private accumulated = 0;
++  private originNowMs = 0;
++  /** The race stage's host (has returnToReady, which the Ready controller's host does not). */
++  raceHost: { returnToReady?(): unknown } | undefined;
++
++  constructor(readonly log: KartaiKeyLog, laps: number) {
++    this.sim = log.sim ?? legacySim(log, laps);
++  }
++
++  get frameMs(): number { return this.sim.frameMs; }
++  /** Episode clock (ms): 0 = start of the countdown, GO = 7000 (the ghost timeline). */
++  get clockMs(): number { return this.stepper?.clockMs ?? 0; }
++  get maxDeviation(): number { return this.player?.maxDeviation ?? 0; }
++  get inSync(): boolean { return this.maxDeviation <= SYNC_TOLERANCE_M; }
++
++  /**
++   * The virtual stage times to run for one display frame: whole frames of
++   * real time × speed (none while paused), at most 8 per display frame.
++   */
++  virtualFrames(realNowMs: number): number[] {
++    if (this.virtualNow === undefined) {
++      this.virtualNow = realNowMs;
++      this.lastReal = realNowMs;
++      return [realNowMs];
++    }
++    const dt = Math.min(250, Math.max(0, realNowMs - this.lastReal));
++    this.lastReal = realNowMs;
++    if (!this.paused) this.accumulated += dt * this.speed;
++    const times: number[] = [];
++    while (this.accumulated >= this.frameMs && times.length < 8) {
++      this.accumulated -= this.frameMs;
++      this.virtualNow += this.frameMs;
++      times.push(this.virtualNow);
++    }
++    if (times.length === 8) this.accumulated = 0;
++    return times;
++  }
++
++  /**
++   * Called by the driving loop once the countdown has been scheduled
++   * (lifecycle.startAtMs = now + 7000): rebuild and place the kart as kartai
++   * does, and start the stepper at episode clock 0 = this frame.
++   */
++  begin(host: any, nowMs: number): void {
++    this.raceHost = host;
++    const physics = host.getPhysics();
++    const track = host.getTrack();
++    const sim = this.sim;
++    const spec = bundledVehicleSpecCatalog().lookup(sim.kartId, sim.speedClass).spec;
++    const tuning = vehiclePhysicsParameters(spec as never, sim.visual as never, sim.engineGrade) as Record<string, unknown>;
++    if (!sim.charger) tuning.chargerEnabled = false;
++    Object.assign(physics.tuning, tuning);
++    physics.collisionShape.rawHalfWidth = sim.collision.rawHalfWidth;
++    physics.collisionShape.rawHalfLength = sim.collision.rawHalfLength;
++    // kartai's defaults: the dual booster auto-arms, no nitro-seamless.
++    physics.dualBoostAuto = true;
++    physics.dualBoostAutoArm = true;
++    host.nitroSeamless?.setMode?.("off");
++    physics.cancelControls();
++    physics.resetFromRouteFrame(track.getStart());   // resets the runtime from the tuning above
++    track.resetRouteState(physics, physics.body.position);
++    const coordinator = host.session.coordinator;
++    coordinator.synchronizePositionAnchor();
++    this.stepper = new RaceStepper(physics, coordinator,
++      { frameMs: sim.frameMs, tickMs: sim.tickMs, visual: sim.visual, laps: sim.laps });
++    this.stepper.begin(nowMs, true);
++    this.originNowMs = nowMs;
++    this.player = new KeyLogPlayer(this.log, this.stepper);
++    this.player.checkStart();
++  }
++
++  /**
++   * The physics of this stage update: one recorded frame (more only if the
++   * virtual clock skipped). Returns what coordinator.run would have.
++   */
++  run(nowMs: number): { schedule: any; route: any; gaugeFilled: boolean } {
++    const stepper = this.stepper!;
++    let result: ReturnType<KeyLogPlayer["frame"]> | undefined;
++    let gaugeFilled = false;
++    let guard = 0;
++    do {
++      result = this.player!.frame();
++      gaugeFilled ||= result.gaugeFilled;
++    } while (stepper.nowMs < nowMs && ++guard < 64);
++    return { schedule: result.schedule, route: result.route, gaugeFilled };
++  }
++
++  /** The animation input the stepper consumed this frame (for the kart view's own animation). */
++  animationInput(): unknown { return this.stepper?.lastAnimationInput; }
++
++  /** Race time (ms from GO) on the replay clock. */
++  get raceTimeMs(): number { return this.clockMs - COUNTDOWN_MS; }
++  get physicsNowMs(): number { return this.stepper?.nowMs ?? this.originNowMs; }
++}
++
++/** The true replay of a race session, if it is one (carried by its story request). */
++export function trueReplayOf(session: unknown): TrueReplay | undefined {
++  const replay = (session as { selection?: { story?: { kartaiReplay?: unknown } } } | undefined)
++    ?.selection?.story?.kartaiReplay;
++  return replay instanceof TrueReplay ? replay : undefined;
++}
++
++export interface TrueReplayRequest {
++  trackId: string;
++  trackPath: string;
++  log: KartaiKeyLog;
++  onReturn(): void;
++}
++
++/** Start the true replay of a kartai .ksv; resolves once the race is running. */
++export async function startTrueReplay(controller: ReadyHomeController, request: TrueReplayRequest): Promise<void> {
++  const host = controller.host;
++  const library = host.getLibrary();
++  if (!library) throw new Error(tr("缺少资源库。"));
++  const previous = host.getSelection();
++  if (!previous) throw new Error(tr("请先在计时赛选好车辆和人物。"));
++  const previousOptions = host.getReadyOptions();
++  const replay = new TrueReplay(request.log, request.log.sim?.laps ?? 3);
++  const catalog = await library.timeAttackGarageCatalog() as
++    { karts: Array<{ itemId: number; path: string; systemKey?: unknown }> };
++  const kart = catalog.karts.find(entry => entry.itemId === replay.sim.kartId);
++  if (!kart) throw new Error(tr("车库里没有 {kart} 号车。", { kart: String(replay.sim.kartId) }));
++  const previousSeamless = (host as any).nitroSeamless?.getMode?.();
++  let overlay: KartaiKeyOverlay | undefined;
++  let console: TrueReplayConsole | undefined;
++  const restore = (): void => {
++    overlay?.dispose();
++    console?.dispose();
++    overlay = undefined;
++    console = undefined;
++    if (previousSeamless) (host as any).nitroSeamless?.setMode?.(previousSeamless);
++    host.setSelection(previous);
++    host.setReadyOptions(previousOptions);
++    controller.homeRequested = true;
++    controller.homePage = "single";
++  };
++  const selection: ReadySelection = {
++    ...previous, mapPath: request.trackPath, trackId: request.trackId,
++    vehiclePath: kart.path, vehicleItemId: kart.itemId, vehicleSystemKey: kart.systemKey,
++    story: { ghosts: [], restore, onReturn: () => request.onReturn(), kartaiReplay: replay },
++  } as ReadySelection;
++  const options: ReadyOptions = { ...previousOptions, speed: replay.sim.speedClass === 4 ? 4 : 7,
++    settingSpeed: replay.sim.speedClass === 4 ? 4 : 7, version: "国服", booster: 0, showGhost: false };
++  await controller.startRaceFromReady(selection, options);
++  if (controller.disposed) return;
++  if (host.shell.current === "Ready") {
++    restore();
++    throw new Error(tr("录像未能开始播放。"));
++  }
++  const root = host.root as HTMLElement;
++  overlay = mountKartaiKeyOverlay(root, request.log, () => replay.clockMs);
++  console = new TrueReplayConsole(root, replay, () => {
++    // Leave the race the way its menu does (race-asset-builder onMenu → host.returnToReady).
++    const target = replay.raceHost?.returnToReady ? replay.raceHost : host as { returnToReady?(): unknown };
++    Promise.resolve(target.returnToReady?.()).catch(error => {
++      console?.showError(error instanceof Error ? error.message : String(error));
++    });
++  });
++}
++
++/** Pause / speed / exit buttons and the sync indicator (DOM, top centre). */
++class TrueReplayConsole {
++  private readonly element: HTMLDivElement;
++  private readonly status: HTMLSpanElement;
++  private readonly clock: HTMLSpanElement;
++  private frame = 0;
++
++  constructor(root: HTMLElement, private readonly replay: TrueReplay, onExit: () => void) {
++    const style = document.createElement("style");
++    style.textContent = `
++.kartai-true { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 60;
++  display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 10px;
++  background: rgba(10, 16, 28, 0.6); color: #fff; font: 600 13px/1 system-ui, sans-serif; }
++.kartai-true button { font: inherit; color: #fff; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.3);
++  border-radius: 6px; padding: 5px 9px; cursor: pointer; }
++.kartai-true button.on { background: #ffd23f; border-color: #ffd23f; color: #1a1a1a; }
++.kartai-true .tag { opacity: .75; margin-right: 4px; }
++.kartai-true .ok { color: #38d39f; }
++.kartai-true .bad { color: #ff5d5d; }
++.kartai-true .clock { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }`;
++    this.element = document.createElement("div");
++    this.element.className = "kartai-true";
++    this.element.append(style);
++    const tag = document.createElement("span");
++    tag.className = "tag";
++    tag.textContent = tr("真實回放");
++    this.element.append(tag);
++    const pause = this.button(tr("暫停"), () => {
++      replay.paused = !replay.paused;
++      pause.textContent = replay.paused ? tr("播放") : tr("暫停");
++    });
++    const speedButtons = SPEEDS.map(speed => {
++      const b = this.button(`${speed}×`, () => {
++        replay.speed = speed;
++        speedButtons.forEach((other, i) => other.classList.toggle("on", SPEEDS[i] === speed));
++      });
++      b.classList.toggle("on", speed === replay.speed);
++      return b;
++    });
++    this.button(tr("離開"), onExit);
++    this.clock = document.createElement("span");
++    this.clock.className = "clock";
++    this.status = document.createElement("span");
++    this.element.append(this.clock, this.status);
++    // Stop keyboard and pointer events reaching the race below.
++    this.element.addEventListener("pointerdown", event => event.stopPropagation());
++    root.append(this.element);
++    const tick = (): void => {
++      this.update();
++      this.frame = requestAnimationFrame(tick);
++    };
++    this.frame = requestAnimationFrame(tick);
++  }
++
++  private button(label: string, onClick: () => void): HTMLButtonElement {
++    const b = document.createElement("button");
++    b.type = "button";
++    b.textContent = label;
++    b.addEventListener("click", event => { event.stopPropagation(); onClick(); b.blur(); });
++    this.element.append(b);
++    return b;
++  }
++
++  private update(): void {
++    const t = this.replay.raceTimeMs;
++    this.clock.textContent = t < 0 ? `-${(-t / 1000).toFixed(1)}` : (t / 1000).toFixed(2);
++    const r = this.replay;
++    if (!r.log.chk) {
++      this.status.className = "";
++      this.status.textContent = tr("（舊檔，無檢查點）");
++    } else if (r.inSync) {
++      this.status.className = "ok";
++      this.status.textContent = tr("同步 ✓");
++    } else {
++      this.status.className = "bad";
++      this.status.textContent = tr("偏差 {m} m（{t} s）", {
++        m: r.maxDeviation.toFixed(2), t: ((r.player!.maxDeviationAtMs - COUNTDOWN_MS) / 1000).toFixed(2) });
++    }
++  }
++
++  showError(message: string): void {
++    this.status.className = "bad";
++    this.status.textContent = message;
++  }
++
++  dispose(): void {
++    cancelAnimationFrame(this.frame);
++    this.element.remove();
++  }
++}
+diff --git a/client/src/timeattack/driving-loop.ts b/client/src/timeattack/driving-loop.ts
+index c2ac9d4e..3ba6bbb0 100644
+--- a/client/src/timeattack/driving-loop.ts
++++ b/client/src/timeattack/driving-loop.ts
+@@ -1,5 +1,6 @@
+ import { licenseItemsOf } from "../license/license-item-race";
+ import { failLicenseCourseOut, type LicenseCourseOutStage } from "../license/license-mission";
++import { trueReplayOf } from "../kartai/true-replay";
+ 
+ interface RouteProgress { lap: number }
+ 
+@@ -111,8 +112,15 @@ export function updateTimeAttackDriving(
+   host.handleTimeAttackActions(actions, rawNowMs);
+   if (!host.shell.started) return;
+ 
+-  host.drainDrivingInput(effectiveNowMs, rawNowMs);
+-  if (!dependencies.isDrivingPhase(host.session.lifecycle.phase)) {
++  // kartai 真實回放: the recorded keys drive the kart; the player's input is dropped.
++  const replay = trueReplayOf(host.session);
++  if (replay) {
++    if (!replay.stepper && (host.session.lifecycle as { startAtMs?: number }).startAtMs) replay.begin(host, effectiveNowMs);
++    (host as unknown as { input?: { drain?(): unknown } }).input?.drain?.();
++  } else {
++    host.drainDrivingInput(effectiveNowMs, rawNowMs);
++  }
++  if (!dependencies.isDrivingPhase(host.session.lifecycle.phase) || (replay && !replay.stepper)) {
+     host.getPhysics().synchronizeClock(effectiveNowMs);
+     host.getTrack().updateObstacles(effectiveNowMs, host.getPhysics().body.position);
+     host.getTrack().registerObstaclePair(host.getPhysics().body.position);
+@@ -134,7 +142,9 @@ export function updateTimeAttackDriving(
+   const licenseItems = licenseItemsOf(host.session);
+   licenseItems?.update(host as never, rawNowMs);
+   if (licenseItems?.consumeSlotChangerSound()) host.audio.interfaceAudio?.playSlotChanger();
+-  const { schedule, route } = host.session.coordinator.run(effectiveNowMs, drivingSnapshot);
++  const replayFrame = replay?.stepper && effectiveNowMs > replay.physicsNowMs ? replay.run(effectiveNowMs) : undefined;
++  if (replay && !replayFrame) return;   // the begin frame: the kart was just placed (episode clock 0)
++  const { schedule, route } = replayFrame ?? host.session.coordinator.run(effectiveNowMs, drivingSnapshot);
+   host.updateTimeAttackRoute(rawNowMs, previousRoute.lap, route.lap);
+   if (host.session.lifecycle.phase >= dependencies.countdownPhase &&
+       host.session.lifecycle.phase <= dependencies.finishAcceptedPhase) {
+@@ -148,7 +158,7 @@ export function updateTimeAttackDriving(
+     stage.ui?.gameplayUi?.startSlotReorder();
+     host.audio.interfaceAudio?.playSlotChanger();
+   }
+-  if (host.getPhysics().updateModeInventory()) {
++  if (replayFrame ? replayFrame.gaugeFilled : host.getPhysics().updateModeInventory()) {
+     if (host.session.tachometer) dependencies.refreshTachometer(host.session.tachometer);
+     stage.ui?.gameplayUi?.startBoostGaugeFull();
+   }
+diff --git a/client/src/timeattack/ready-replays.ts b/client/src/timeattack/ready-replays.ts
+index 3345c8d7..a16cba57 100644
+--- a/client/src/timeattack/ready-replays.ts
++++ b/client/src/timeattack/ready-replays.ts
+@@ -20,6 +20,8 @@ import type { ReadyTrack, TrackChoice } from "./ready-flow";
+ import { openReadyHome, type ReadyHomeController } from "./ready-home";
+ import { recordSpeedChannel } from "./ranked-race";
+ import { startReplaySession } from "./replay-session";
++import { startTrueReplay } from "../kartai/true-replay";
++import { readKartaiKeyLog } from "../kartai/key-overlay";
+ import { fetchFeaturedReplayFile, fetchFeaturedReplays, fetchTimeAttackRanking, fetchTimeAttackReplay,
+   formatRecordTime, timeAttackErrorMessage } from "./timeattack-api";
+ 
+@@ -337,6 +339,21 @@ export async function openLocalReplay(controller: ReadyReplayController, entry:
+     const parts = entry.key.split("\0");
+     const speed = summary?.speed ?? Number(parts[1] ?? 7);
+     const booster = summary?.booster ?? Number(parts[2] ?? 0);
++    // kartai: an AI replay carries its keys; it can be re-run as the game itself (真實回放).
++    const keyLog = readKartaiKeyLog(bytes, track.id);
++    if (keyLog) {
++      const trueReplay = await openMessengerMessage(lib as never, controller.host.root, TITLE,
++        tr("這是 kartai 的 AI 回放。|真實回放：用 AI 的按鍵重跑一次，畫面和實際遊玩一樣（儀表板、氮氣格、甩尾特效）。|影子回放：原本的 OB 觀看。"),
++        { yes: tr("真實回放"), no: tr("影子回放") }).catch(() => false);
++      if (controller.disposed) return;
++      if (trueReplay) {
++        await startTrueReplay(controller, {
++          trackId: track.id, trackPath: track.path, log: keyLog,
++          onReturn: () => returnToReplays(controller, "my"),
++        });
++        return;
++      }
++    }
+     await startReplaySession(controller, {
+       trackId: track.id, trackPath: track.path, trackTitle: entry.trackTitle, ksv: bytes,
+       riderName: typeof playerName === "string" && playerName ? playerName : entry.riderName,
+diff --git a/client/src/timeattack/replay-session.ts b/client/src/timeattack/replay-session.ts
+index f0698f94..03a4e3d8 100644
+--- a/client/src/timeattack/replay-session.ts
++++ b/client/src/timeattack/replay-session.ts
+@@ -13,6 +13,7 @@ import type { ReadyHomeController } from "./ready-home";
+ import { storyGhostSources } from "./ready-story";
+ import { createObserveState } from "./replay-observe";
+ import { tellPlayer } from "../ui/game-popups";
++import { mountKartaiKeyOverlay, readKartaiKeyLog, type KartaiKeyOverlay } from "../kartai/key-overlay";
+ 
+ export interface ReplaySessionRequest {
+   trackId: string;
+@@ -45,7 +46,12 @@ export async function startReplaySession(controller: ReadyHomeController, reques
+   const durationMs = Math.max(decoded.timeMs, request.recordMs, stampsDuration(source.record));
+   const observe = createObserveState([{ name: request.riderName, kartName: request.kartName, record: source.record }],
+     request.recordMs, durationMs);
++  // kartai: a replay exported by kartai carries the AI's key presses; show them.
++  const keyLog = readKartaiKeyLog(request.ksv, request.trackId);
++  let keyOverlay: KartaiKeyOverlay | undefined;
+   const restore = (): void => {
++    keyOverlay?.dispose();
++    keyOverlay = undefined;
+     observe.console?.dispose();
+     observe.console = undefined;
+     host.setSelection(previous);
+@@ -74,6 +80,7 @@ export async function startReplaySession(controller: ReadyHomeController, reques
+       onActivate: () => host.getInterfaceAudio()?.playClick(),
+     });
+     if (host.shell.current === "Ready") { observe.console.dispose(); observe.console = undefined; }
++    else if (keyLog) keyOverlay = mountKartaiKeyOverlay(host.root as HTMLElement, keyLog, () => observe.clock.current);
+   } catch (error) {
+     tellPlayer(host.hud, tr("回放操作台：{error}", { error: error instanceof Error ? error.message : String(error) }));
+   }
+diff --git a/client/src/timeattack/stage-update.ts b/client/src/timeattack/stage-update.ts
+index 66cb35b9..30dbea5f 100644
+--- a/client/src/timeattack/stage-update.ts
++++ b/client/src/timeattack/stage-update.ts
+@@ -1,3 +1,4 @@
++import { trueReplayOf } from "../kartai/true-replay";
+ import { updateStoryChase, type ChaseStage } from "../story/story-chase";
+ import { updateLicenseMission, type LicenseMissionStage } from "../license/license-mission";
+ import { updateLicenseTimer, type LicenseTimerStage } from "../license/license-race";
+@@ -127,12 +128,15 @@ export function updateTimeAttackStage(
+   // A water mine's bubble lifts the drawn kart (the item race's firedkart motion); physics stays put.
+   const hazardTraps = hazardTrapsOf(host.session);
+   const liftedState = hazardTraps ? trapDrawnState(hazardTraps, host.getPhysics(), effectiveNowMs) : undefined;
++  // kartai 真實回放: the physics' transform slot comes from the replay's stepper (as in training).
++  const trueReplay = trueReplayOf(host.session);
+   let animationState = host.kartView.update(
+     liftedState ?? host.getPhysics().state,
+     Math.trunc(host.presentationClockMs) >>> 0,
+-    host.getPhysics().consumeKartAnimationInput(),
++    trueReplay?.stepper ? trueReplay.animationInput() : host.getPhysics().consumeKartAnimationInput(),
+   );
+-  if (animationState !== undefined) host.getPhysics().setAnimationSlot(animationState);
++  if (trueReplay?.stepper) host.getPhysics().setAnimationSlot(trueReplay.stepper.animationSlot);
++  else if (animationState !== undefined) host.getPhysics().setAnimationSlot(animationState);
+   mark?.("kt-player-anim");
+ 
+   let ghostPoses: any[] = [];

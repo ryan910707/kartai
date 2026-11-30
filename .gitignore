@@ -1,0 +1,10 @@
+# Training output: models, metrics, replays (large; regenerate by training)
+runs/
+# Derived caches
+sim/.cache/
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+*.log
+.DS_Store

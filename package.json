@@ -1,0 +1,15 @@
+{
+  "name": "kartai",
+  "private": true,
+  "type": "module",
+  "description": "Headless RL environment and tooling for KartSim",
+  "scripts": {
+    "sim": "cd ../KartSim/client && node --no-warnings --import ./src/physics/node-raw-test-hook.mjs --import tsx",
+    "scripted": "npm run sim -- ../../kartai/sim/run-scripted.ts",
+    "spike": "npm run sim -- ../../kartai/sim/m0-spike.ts",
+    "test": "cd ../KartSim/client && node --no-warnings --import ./src/physics/node-raw-test-hook.mjs --import tsx --test '../../kartai/sim/tests/*.test.ts'",
+    "ksv": "npm run sim -- ../../kartai/sim/export-ksv.ts",
+    "corners": "npm run sim -- ../../kartai/sim/probe-route.ts",
+    "replay-check": "npm run sim -- ../../kartai/sim/replay-check.ts"
+  }
+}

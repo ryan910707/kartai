@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>卡丁車 AI 訓練面板</title>
+<style>
+:root {
+  --bg: #0f141b; --panel: #161d27; --panel2: #1c2532; --line: #2a3546; --ink: #e6edf5; --muted: #8b9bb0;
+  --accent: #4f8cff; --good: #38d39f; --warn: #f4b740; --bad: #ff6b6b; --gold: #ffd23f;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, "PingFang TC", "Noto Sans TC", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 6px 12px; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+a { color: inherit; text-decoration: none; }
+input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+.muted { color: var(--muted); }
+header.top { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.logo { width: 36px; height: 36px; border-radius: 8px; background: var(--gold); color: #1a1a1a; display: grid; place-items: center; font-weight: 800; }
+.brand h1 { margin: 0; font-size: 18px; }
+.brand p { margin: 0; font-size: 12px; color: var(--muted); }
+.pills { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+.pill { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; display: flex; gap: 8px; align-items: center; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.on { background: var(--good); } .dot.warn { background: var(--warn); } .dot.off { background: var(--bad); }
+.pill b { display: block; font-size: 13px; } .pill span { font-size: 12px; color: var(--muted); }
+.trackbar { display: flex; gap: 16px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.trackbar h2 { margin: 0; font-size: 22px; }
+.stats { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-width: 170px; }
+.stat .label { font-size: 12px; color: var(--muted); }
+.stat .value { font-size: 24px; font-weight: 700; }
+.stat .hint { font-size: 11px; color: var(--muted); }
+.stat.mine { border-color: var(--accent); cursor: pointer; }
+.layout { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 140px); }
+aside { border-right: 1px solid var(--line); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+aside h3, main h3 { margin: 0; font-size: 15px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tracklist { overflow-y: auto; max-height: calc(100vh - 290px); display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
+.track { text-align: left; display: grid; grid-template-columns: 10px 1fr; gap: 2px 8px; align-items: center; padding: 8px 10px; }
+.track.sel { border-color: var(--accent); background: #1d2a40; }
+.track .t-name { font-weight: 600; } .track .t-meta { grid-column: 2; font-size: 11px; color: var(--muted); }
+.track.no { opacity: .5; }
+main { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.steps { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.step p { margin: 6px 0 10px; color: var(--muted); font-size: 13px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row input[type=number] { width: 80px; }
+details summary { cursor: pointer; font-weight: 600; }
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.form small { color: var(--muted); font-size: 11px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.chart { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.chart .head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.chart .head b { font-size: 13px; }
+.chart svg { width: 100%; height: 130px; display: block; }
+.chart svg text { fill: var(--muted); font-size: 10px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; min-width: 980px; }
+th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 13px; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; }
+td .sub { font-size: 11px; color: var(--muted); }
+.badge { display: inline-block; border-radius: 4px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.badge.running, .badge.starting { background: #133c2e; color: var(--good); }
+.badge.finished { background: #1d2a40; color: #9cc0ff; }
+.badge.stopped, .badge.queued { background: #3a3218; color: var(--warn); }
+.badge.failed, .badge.interrupted { background: #431c1c; color: var(--bad); }
+.bar { height: 5px; background: var(--line); border-radius: 3px; margin-top: 4px; }
+.bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.actions button { padding: 3px 8px; font-size: 12px; }
+.tabs { display: flex; gap: 6px; }
+dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; width: min(900px, 92vw); }
+dialog pre { max-height: 60vh; overflow: auto; background: var(--bg); padding: 10px; border-radius: 6px; font: 12px/1.45 var(--mono); white-space: pre-wrap; }
+.toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 8px; padding: 10px 14px; max-width: 420px; }
+.empty { color: var(--muted); padding: 14px 0; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } .steps { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo">AI</div>
+  <div class="brand"><h1>卡丁車 AI 訓練面板</h1><p>選圖 → 訓練 → 看跑法。所有成績都是網頁版模擬成績。</p></div>
+  <div class="pills">
+    <div class="pill"><i class="dot" id="pill-run-dot"></i><div><b>訓練程序</b><span id="pill-run">—</span></div></div>
+    <div class="pill"><i class="dot" id="pill-queue-dot"></i><div><b>排隊中</b><span id="pill-queue">—</span></div></div>
+    <div class="pill"><i class="dot" id="pill-web-dot"></i><div><b>KartSim 網頁版</b><span id="pill-web">—</span></div>
+      <a id="web-link" href="http://localhost:8780/" target="_blank" rel="noopener"><button type="button">打開</button></a></div>
+  </div>
+</header>
+
+<section class="trackbar">
+  <div><h2 id="track-title">—</h2><div class="muted" id="track-meta"></div></div>
+  <div class="stats">
+    <div class="stat mine" id="stat-mine" title="點一下輸入你在遊戲裡的紀錄"><div class="label">你的紀錄 · 本賽道</div>
+      <div class="value num" id="my-record">—</div><div class="hint">點一下輸入，格式 1:49.03</div></div>
+    <div class="stat"><div class="label">對比 AI</div><div class="value num" id="diff">—</div><div class="hint" id="diff-hint">秒 · 正數代表 AI 比你快</div></div>
+    <div class="stat"><div class="label">AI 最佳成績 · 本賽道</div><div class="value num" id="ai-best">—</div><div class="hint" id="ai-best-hint">—</div></div>
+  </div>
+</section>
+
+<div class="layout">
+  <aside>
+    <h3>① 選地圖</h3>
+    <input id="search" placeholder="搜尋：中文名稱或代號" aria-label="搜尋地圖">
+    <div class="chips" id="filters">
+      <button class="chip on" data-f="all">全部</button>
+      <button class="chip" data-f="trained">練過的</button>
+      <button class="chip" data-f="ok">可訓練</button>
+    </div>
+    <p class="muted" style="margin:0;font-size:12px">綠點：已確認可以訓練。黃點：賽道解碼正常，但還沒確認有沒有會動的障礙物。紅點：不能無畫面訓練。灰點：還沒檢查。</p>
+    <button id="check-all">檢查所有地圖（約 1–3 分鐘）</button>
+    <div class="tracklist" id="tracklist"></div>
+  </aside>
+
+  <main>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h3>② 開始訓練</h3><span class="muted" id="kart-label"></span></div>
+      <div class="steps">
+        <div class="step">
+          <b>第一步：從零開始學</b>
+          <p>教它跑完全程，打開集氣獎勵（100）。練出來的成績比較粗略。</p>
+          <div class="row"><input type="number" id="s1-hours" min="0.05" max="24" step="0.25" value="1" aria-label="第一步時數"> 小時
+            <button class="primary" id="s1-go">開始第一步</button></div>
+        </div>
+        <div class="step">
+          <b>第二步：接著練（成績主要靠這一步）</b>
+          <p>從這張圖目前最快的模型接著練，關掉集氣獎勵。</p>
+          <div class="row">從
+            <select id="s2-from" aria-label="接著練的模型"></select>
+            <input type="number" id="s2-hours" min="0.05" max="24" step="0.25" value="2" aria-label="第二步時數"> 小時
+            <button class="primary" id="s2-go">接著練</button></div>
+        </div>
+      </div>
+      <details style="margin-top:14px">
+        <summary>自己配一個訓練</summary>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">空著的格子用標準值。想知道某一項有沒有用，就只改這一項，再派一個什麼都不改的當對照，比兩個任務的「近 10 場中位數」。只看「最佳」容易被運氣騙。</p>
+        <div class="form">
+          <label>從哪個模型接著練<select id="c-init"></select><small>不選就是從零開始</small></label>
+          <label>練多久（小時）<input type="number" id="c-hours" value="1" min="0.01" max="24" step="0.25"><small>0.01 到 24</small></label>
+          <label>集氣獎勵<input type="number" id="c-gauge" placeholder="標準 100"><small>集滿一管氣算幾公尺，0 是關閉</small></label>
+          <label>小噴獎勵<input type="number" id="c-mini" placeholder="標準 0"><small>每次小噴算幾公尺，0 是不啟用</small></label>
+          <label>氮氣覆蓋獎勵<input type="number" id="c-nitro" placeholder="標準 2"><small>噴射中每秒加幾公尺（R1），0 是關閉</small></label>
+          <label>彎道甩尾獎勵<input type="number" id="c-corner" placeholder="標準 5"><small>每個彎第一次甩尾加幾公尺（R5），0 是關閉</small></label>
+          <label>即時集氣<select id="c-live"><option value="">開（標準）</option><option value="0">關</option></select><small>集氣獎勵連甩尾中、還沒結算的集氣一起算（R2）</small></label>
+          <label>直線有氣不給集氣<select id="c-ctx"><option value="">開（標準）</option><option value="0">關</option></select><small>直線上手上有存氣時甩尾，不給集氣獎勵；彎道和沒存氣的直線（斷位，噴射中也算）照給</small></label>
+          <label>直線有氣甩尾扣分<input type="number" id="c-sdp" placeholder="標準 1" step="0.5"><small>直線上手上有存氣時每開始一次甩尾扣幾公尺</small></label>
+          <label>技巧獎勵遞減<input id="c-anneal" placeholder="例如 0.5 0.9"><small>從訓練時間的前一個比例開始降，到後一個比例降到 0；空著不降</small></label>
+          <label>彎前起步比例<input type="number" id="c-cstart" placeholder="標準 0" step="0.1" min="0" max="1"><small>中途起步裡，有多少從彎前 60 m 起步</small></label>
+          <label>練習局開局氮氣<input type="number" id="c-pnitro" placeholder="標準 0" min="0" max="2"><small>中途起步時手上有幾格氮氣（0–2）</small></label>
+          <label>練習局起步速度<input type="number" id="c-pspeed" placeholder="標準 0（靜止）"><small>中途起步時的速度 km/h</small></label>
+          <label>撞牆扣分<input type="number" id="c-wall" placeholder="標準 0.4" step="0.1"><small>每一步（0.032 秒）碰著牆扣幾公尺</small></label>
+          <label>探索力度<input type="number" id="c-ent" placeholder="標準 0.01" step="0.005"><small>越大越愛試新按法，成績也越飄</small></label>
+          <label>探索力度終值<input type="number" id="c-entf" placeholder="不降" step="0.005"><small>探索力度隨訓練時間線性降到這個值</small></label>
+          <label>學習率<input type="number" id="c-lr" placeholder="標準 0.0003" step="0.0001"><small>小了穩但慢，大了快但容易練壞</small></label>
+          <label>正式起點發車的比例<input type="number" id="c-official" placeholder="標準 0.25" step="0.05" min="0" max="1"><small>其餘從賽道中途起步</small></label>
+          <label>隨機種子<input type="number" id="c-seed" placeholder="標準 1"><small>別的都不動只換種子，用來看結果是不是碰巧</small></label>
+          <label>Worker 數<input type="number" id="c-workers" placeholder="自動"><small>同時跑幾個 Node 行程，預設 CPU 核心數 − 2（最多 8）</small></label>
+          <label>備註（英文、數字）<input id="c-note" placeholder="例如 wsp2"><small>會放進任務名稱，方便之後認出來</small></label>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="primary" id="c-go">派出去</button>
+          <span class="muted" style="font-size:12px">同一時間只跑一個任務，其他會排隊，前一個結束後自動開始。</span></div>
+      </details>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h3>③ 訓練進度</h3>
+        <div class="tabs" id="run-tabs"><button class="chip on" data-t="track">本地圖</button><button class="chip" data-t="all">全部地圖</button></div></div>
+      <p class="muted" style="font-size:12px;margin:6px 0 12px">每個任務的正式計時：灰點是每一輪的成績，彩色線是到目前為止的最佳。越往下越快。</p>
+      <div class="charts" id="charts"></div>
+      <div class="table-wrap" style="margin-top:14px">
+        <table><thead><tr>
+          <th>任務</th><th>狀態</th><th>起點 / 參數</th><th>已練 / 計畫</th><th>最佳成績</th><th>近 10 場中位數</th><th>最近一場</th><th>操作</th>
+        </tr></thead><tbody id="runs"></tbody></table>
+      </div>
+    </div>
+  </main>
+</div>
+
+<dialog id="log-dialog"><div class="row" style="justify-content:space-between"><b id="log-title"></b><button id="log-close">關閉</button></div><pre id="log-text"></pre></dialog>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null;
+let selected = localStorage.getItem("kartai.track") || "village_I04";
+let filter = "all";
+let runTab = "track";
+const metricsCache = new Map();
+
+const fmt = ms => {
+  if (ms == null) return "—";
+  const total = ms / 1000, m = Math.floor(total / 60), s = total - m * 60;
+  return `${m}:${s.toFixed(2).padStart(5, "0")}`;
+};
+const parseTime = text => {
+  const m = text.trim().match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
+  return m ? Math.round(((+m[1] || 0) * 60 + +m[2]) * 1000) : null;
+};
+const STATE_TEXT = { running: "訓練中", starting: "啟動中", finished: "完成", stopped: "已停止", failed: "失敗", interrupted: "中斷", queued: "排隊中", unknown: "未知" };
+const toast = text => { const t = $("toast"); t.textContent = text; t.hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => t.hidden = true, 5000); };
+const api = async (path, body) => {
+  const response = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || response.statusText);
+  return data;
+};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function refresh() {
+  try { state = await api("/api/state"); } catch (e) { $("pill-run").textContent = "面板後端沒有回應"; return; }
+  render();
+}
+
+function render() {
+  const s = state;
+  const running = s.runs.find(r => r.name === s.running);
+  $("pill-run-dot").className = "dot " + (running ? "on" : "");
+  $("pill-run").textContent = running ? `${running.name}` : "閒置";
+  $("pill-queue-dot").className = "dot " + (s.queue.length ? "warn" : "");
+  $("pill-queue").textContent = s.queue.length ? `${s.queue.length} 個任務` : "沒有";
+  $("pill-web-dot").className = "dot " + (s.kartsimWeb ? "on" : "off");
+  $("pill-web").textContent = s.kartsimWeb ? "運行中（看回放用）" : "沒有開（KartSim/docker-start.sh）";
+
+  const track = s.tracks.find(t => t.id === selected) || s.tracks[0];
+  if (track) selected = track.id;
+  $("track-title").textContent = track ? track.name : "—";
+  $("track-meta").textContent = track ? [track.id, track.laps && `${track.laps} 圈`, track.lapLength && `一圈約 ${track.lapLength} m`, track.kind && `${track.kind}圖`].filter(Boolean).join(" · ") : "";
+  const trackRuns = s.runs.filter(r => r.track === selected && r.bestMs);
+  const best = trackRuns.reduce((a, r) => !a || r.bestMs < a.bestMs ? r : a, null);
+  $("ai-best").textContent = best ? fmt(best.bestMs) : "—";
+  $("ai-best-hint").textContent = best ? `${best.name} · ${best.kartName} #${best.kartId}` : "還沒有完賽紀錄";
+  const mine = s.myRecords[selected];
+  $("my-record").textContent = mine ? fmt(mine) : "—";
+  if (mine && best) { const d = (mine - best.bestMs) / 1000; $("diff").textContent = (d > 0 ? "+" : "") + d.toFixed(2); $("diff").style.color = d > 0 ? "var(--good)" : "var(--bad)"; }
+  else { $("diff").textContent = "—"; $("diff").style.color = ""; }
+
+  $("kart-label").textContent = `車：${s.defaultKart.name} #${s.defaultKart.id}`;
+  renderTracks();
+  renderModelSelects();
+  renderRuns();
+}
+
+function renderTracks() {
+  const q = $("search").value.trim().toLowerCase();
+  const trained = new Set(state.runs.map(r => r.track));
+  const list = state.tracks.filter(t =>
+    (!q || t.id.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)) &&
+    (filter === "all" || (filter === "trained" && trained.has(t.id)) || (filter === "ok" && (t.trainable === "confirmed" || t.trainable === "decoded"))));
+  const dot = { confirmed: "on", decoded: "warn", no: "off", unchecked: "" };
+  const label = { confirmed: "已確認可訓練", decoded: "解碼正常，未確認障礙物", no: "不能無畫面訓練", unchecked: "還沒檢查" };
+  $("tracklist").innerHTML = list.slice(0, 400).map(t => `
+    <button class="track ${t.id === selected ? "sel" : ""} ${t.trainable === "no" ? "no" : ""}" data-id="${esc(t.id)}" title="${esc(t.issue || label[t.trainable])}">
+      <i class="dot ${dot[t.trainable]}"></i><span class="t-name">${esc(t.name)}</span>
+      <span class="t-meta">${esc(t.id)}${t.laps ? ` · ${t.laps} 圈` : ""}${t.kind ? ` · ${t.kind}` : ""} · ${label[t.trainable]}</span>
+    </button>`).join("") || `<div class="empty">沒有符合的地圖</div>`;
+}
+
+function modelOptions() {
+  return state.runs.filter(r => r.track === selected && r.kartId === state.defaultKart.id && r.hasModel && (!state.obsSize || r.obsSize === state.obsSize))
+    .sort((a, b) => a.bestMs - b.bestMs);
+}
+
+function renderModelSelects() {
+  const models = modelOptions();
+  const opts = models.map((r, i) => `<option value="${esc(r.name)}">${esc(r.name)} · ${fmt(r.bestMs)}${i === 0 ? "（最快）" : ""}</option>`).join("");
+  for (const [id, empty] of [["s2-from", "（這張圖還沒有模型）"], ["c-init", "不接著練（從零開始）"]]) {
+    const el = $(id), keep = el.value;
+    const html = (id === "c-init" ? `<option value="">${empty}</option>` : "") + (opts || (id === "s2-from" ? `<option value="">${empty}</option>` : ""));
+    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; if ([...el.options].some(o => o.value === keep)) el.value = keep; }
+  }
+  $("s2-go").disabled = !models.length;
+  const trainable = state.tracks.find(t => t.id === selected)?.trainable;
+  $("s1-go").disabled = $("c-go").disabled = trainable === "no";
+}
+
+function renderRuns() {
+  const rows = [
+    ...state.queue.map(j => ({ name: j.name, track: j.track, state: "queued", hours: j.hours, parent: j.initFrom, env: { gaugeReward: j.gaugeReward, miniBoostReward: j.miniBoostReward }, elapsedSec: 0 })),
+    ...state.runs,
+  ].filter(r => runTab === "all" || r.track === selected);
+  $("runs").innerHTML = rows.map(r => {
+    const progress = r.hours ? Math.min(1, r.elapsedSec / 3600 / r.hours) : 0;
+    const env = r.env || {};
+    const be = r.bestEval, le = r.lastEval;
+    const pct = (a, b) => b > 0 ? `${Math.round(a / b * 100)}%` : "—";
+    const skillLine = e => e.raceTicks != null ? `<br>氮氣覆蓋 ${pct(e.nitroTicks, e.raceTicks)}（第一管後 ${pct(e.nitroTicksAfterFirstFill, e.ticksAfterFirstFill)}） · 彎道甩尾 ${e.cornersDrifted}/${e.cornersPassed} · 直線有氣甩尾 ${e.straightNitroDriftStarts ?? "—"} · 斷位 ${e.straightEmptyDriftStarts ?? "—"}` : "";
+    const evalLine = e => e ? `起步加速 ${e.startBoost ? "✓" : "✗"} · 甩尾 ${e.driftStarts ?? "—"} · 小噴 ${e.miniBoosts ?? 0} · 集滿 ${e.gaugeFills ?? "—"} · 氮氣 ${e.boostUses ?? "—"} · 撞牆 ${e.wallHits ?? "—"}${skillLine(e)}` : "";
+    const active = ["running", "starting"].includes(r.state);
+    return `<tr>
+      <td><b>${esc(r.name)}</b><div class="sub">${esc(r.track)} · ${esc(r.kartName || state.defaultKart.name)}</div></td>
+      <td><span class="badge ${r.state}">${STATE_TEXT[r.state] || r.state}</span>${r.error ? `<div class="sub" style="color:var(--bad)">${esc(r.error).slice(0, 120)}</div>` : ""}
+        ${r.simSpeedX ? `<div class="sub">${r.simSpeedX}× 模擬速度</div>` : ""}</td>
+      <td>${r.parent ? `從 ${esc(String(r.parent).split("/").slice(-2, -1)[0] || r.parent)} 接著練` : "從零開始"}
+        <div class="sub">集氣獎勵 ${env.gaugeReward ?? 0}${env.gaugeRewardLive ? "（即時）" : ""} · 小噴獎勵 ${env.miniBoostReward ?? 0}${env.nitroReward ? ` · 氮氣 ${env.nitroReward}` : ""}${env.cornerDriftReward ? ` · 彎道甩尾 ${env.cornerDriftReward}` : ""}${env.wallPenalty != null ? ` · 撞牆 ${env.wallPenalty}` : ""}</div></td>
+      <td class="num">${(r.elapsedSec / 3600).toFixed(2)} / ${r.hours ?? "—"} h<div class="bar"><i style="width:${(progress * 100).toFixed(1)}%"></i></div>
+        <div class="sub">${r.rounds ?? 0} 輪 · ${(r.timesteps || 0).toLocaleString()} 步</div></td>
+      <td class="num"><b>${fmt(r.bestMs)}</b><div class="sub">${evalLine(be)}</div></td>
+      <td class="num">${fmt(r.median10Ms)}<div class="sub">${r.evalFinishRate10 != null ? `近 10 輪完賽率 ${(r.evalFinishRate10 * 100).toFixed(0)}%` : ""}</div></td>
+      <td class="num">${le ? (le.finishTimeMs ? fmt(le.finishTimeMs) : `未完賽（${esc(le.endReason)}）`) : "—"}<div class="sub">${evalLine(le)}</div></td>
+      <td><div class="actions">
+        ${r.state !== "queued" && r.hasModel ? `<button data-act="continue" data-name="${esc(r.name)}">接著練</button>` : ""}
+        ${active || r.state === "queued" ? `<button class="danger" data-act="stop" data-name="${esc(r.name)}">停止</button>` : ""}
+        ${r.hasReplay ? `<a href="/api/runs/${encodeURIComponent(r.name)}/replay"><button>下載回放</button></a>` : ""}
+        ${r.state !== "queued" ? `<button data-act="log" data-name="${esc(r.name)}">紀錄</button>` : ""}
+      </div></td></tr>`;
+  }).join("") || `<tr><td colspan="8" class="empty">這張地圖還沒有訓練任務</td></tr>`;
+  renderCharts(rows.filter(r => r.state !== "queued").slice(0, 6));
+}
+
+async function renderCharts(runs) {
+  const box = $("charts");
+  const colors = ["#38d39f", "#f4b740", "#9cc0ff", "#ff8fab", "#c38bff", "#7fe3ff"];
+  for (const r of runs) {
+    const cached = metricsCache.get(r.name);
+    if (!cached || (["running", "starting"].includes(r.state) && Date.now() - cached.at > 6000) || cached.rounds !== r.rounds)
+      metricsCache.set(r.name, { at: Date.now(), rounds: r.rounds, rows: await api(`/api/runs/${encodeURIComponent(r.name)}/metrics`).catch(() => []) });
+  }
+  box.innerHTML = runs.map((r, i) => chartCard(r, metricsCache.get(r.name)?.rows || [], colors[i % colors.length])).join("") ||
+    `<div class="empty">還沒有任務。選一張地圖，按「開始第一步」。</div>`;
+}
+
+function chartCard(r, rows, color) {
+  const W = 300, H = 130, L = 40, B = 18, T = 8, R = 8;
+  const pts = rows.filter(p => p.finishTimeMs).map(p => [p.elapsedSec / 60, p.finishTimeMs / 1000]);
+  const head = `<div class="head"><span><b style="color:${color}">■</b> <b>${esc(r.name)}</b></span><span class="num" style="color:${color}">${fmt(r.bestMs)}</span></div>
+    <div class="head muted"><span>已練 ${(r.elapsedSec / 60).toFixed(0)} 分鐘 · ${r.rounds} 輪</span><span>${r.median10Ms ? "中位數 " + fmt(r.median10Ms) : ""}</span></div>`;
+  if (pts.length < 1) return `<div class="chart">${head}<div class="empty">還沒有完賽的正式計時</div></div>`;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const xMax = Math.max(1, ...xs);
+  let yMin = Math.min(...ys), yMax = Math.max(...ys);
+  if (yMax - yMin < 1) { yMin -= 0.5; yMax += 0.5; }
+  const pad = (yMax - yMin) * 0.08; yMin -= pad; yMax += pad;
+  // Faster (smaller) times are lower on the chart, so the best line steps down as the model improves.
+  const sx = x => L + (x / xMax) * (W - L - R), sy = y => T + (yMax - y) / (yMax - yMin) * (H - T - B);
+  let best = Infinity, line = "";
+  for (const [x, y] of pts) { if (y < best) { line += `${line ? "L" : "M"}${sx(x).toFixed(1)},${sy(best === Infinity ? y : best).toFixed(1)} `; if (best !== Infinity) line += `L${sx(x).toFixed(1)},${sy(y).toFixed(1)} `; best = y; } }
+  line += `L${sx(xMax).toFixed(1)},${sy(best).toFixed(1)}`;
+  const ticks = [yMin + pad, (yMin + yMax) / 2, yMax - pad].map(y => `<text x="${L - 4}" y="${sy(y) + 3}" text-anchor="end">${fmt(y * 1000)}</text><line x1="${L}" x2="${W - R}" y1="${sy(y)}" y2="${sy(y)}" stroke="#2a3546"/>`).join("");
+  return `<div class="chart">${head}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(r.name)} 成績曲線">${ticks}
+    ${pts.map(([x, y]) => `<circle cx="${sx(x)}" cy="${sy(y)}" r="2" fill="#6b7a90"/>`).join("")}
+    <path d="${line}" fill="none" stroke="${color}" stroke-width="2"/>
+    <text x="${L}" y="${H - 4}">0</text><text x="${W - R}" y="${H - 4}" text-anchor="end">${xMax.toFixed(0)} 分</text></svg></div>`;
+}
+
+async function submit(body) {
+  try { const r = await api("/api/runs", body); toast(`已派出：${r.name}${r.position > 1 ? `（排第 ${r.position} 個）` : ""}`); refresh(); }
+  catch (e) { toast(`派不出去：${e.message}`); }
+}
+const numberOrNull = id => $(id).value === "" ? null : Number($(id).value);
+
+$("s1-go").onclick = () => submit({ track: selected, mode: "scratch", hours: Number($("s1-hours").value) });
+$("s2-go").onclick = () => submit({ track: selected, mode: "continue", hours: Number($("s2-hours").value), initFrom: $("s2-from").value || null });
+$("c-go").onclick = () => submit({ track: selected, mode: "custom", hours: Number($("c-hours").value), initFrom: $("c-init").value || null,
+  gaugeReward: numberOrNull("c-gauge"), miniBoostReward: numberOrNull("c-mini"), wallPenalty: numberOrNull("c-wall"), ent: numberOrNull("c-ent"),
+  lr: numberOrNull("c-lr"), officialStart: numberOrNull("c-official"), seed: numberOrNull("c-seed"), workers: numberOrNull("c-workers"), note: $("c-note").value.trim(),
+  nitroReward: numberOrNull("c-nitro"), cornerDriftReward: numberOrNull("c-corner"), gaugeLive: $("c-live").value === "0" ? false : null, gaugeContext: $("c-ctx").value === "0" ? false : null, straightDriftPenalty: numberOrNull("c-sdp"),
+  shapingAnneal: $("c-anneal").value.trim() ? $("c-anneal").value.trim().split(/[\s,]+/).map(Number) : null,
+  cornerStart: numberOrNull("c-cstart"), practiceNitros: numberOrNull("c-pnitro"), practiceSpeed: numberOrNull("c-pspeed"), entFinal: numberOrNull("c-entf") });
+$("search").oninput = renderTracks;
+$("filters").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filter = b.dataset.f; [...$("filters").children].forEach(c => c.classList.toggle("on", c === b)); renderTracks(); };
+$("run-tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (!b) return; runTab = b.dataset.t; [...$("run-tabs").children].forEach(c => c.classList.toggle("on", c === b)); renderRuns(); };
+$("tracklist").onclick = e => { const b = e.target.closest("[data-id]"); if (!b) return; selected = b.dataset.id; localStorage.setItem("kartai.track", selected); render(); };
+$("stat-mine").onclick = async () => {
+  const text = window.prompt("你在遊戲裡這張圖的紀錄（例如 1:49.03），留空清除", state.myRecords[selected] ? fmt(state.myRecords[selected]) : "");
+  if (text === null) return;
+  const ms = text.trim() ? parseTime(text) : null;
+  if (text.trim() && !ms) return toast("看不懂這個時間，請用 1:49.03 這種格式");
+  await api("/api/my-record", { track: selected, ms }); refresh();
+};
+$("check-all").onclick = async () => {
+  const ids = state.tracks.filter(t => t.trainable === "unchecked").map(t => t.id);
+  if (!ids.length) return toast("全部地圖都檢查過了");
+  $("check-all").disabled = true; $("check-all").textContent = `檢查中（${ids.length} 張）…`;
+  try { await api("/api/tracks/check", { tracks: ids }); toast("檢查完成"); } catch (e) { toast(`檢查失敗：${e.message}`); }
+  $("check-all").disabled = false; $("check-all").textContent = "檢查所有地圖（約 1–3 分鐘）"; refresh();
+};
+$("runs").onclick = async e => {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const name = b.dataset.name;
+  if (b.dataset.act === "stop") { try { toast((await api(`/api/runs/${encodeURIComponent(name)}/stop`, {})).result); refresh(); } catch (err) { toast(err.message); } }
+  if (b.dataset.act === "continue") { $("s2-from").value = name; $("s2-from").scrollIntoView({ behavior: "smooth", block: "center" }); $("s2-from").focus(); }
+  if (b.dataset.act === "log") { const r = await api(`/api/runs/${encodeURIComponent(name)}/log?lines=200`); $("log-title").textContent = name; $("log-text").textContent = r.log || "（沒有紀錄）"; $("log-dialog").showModal(); }
+};
+$("log-close").onclick = () => $("log-dialog").close();
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
