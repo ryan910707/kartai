@@ -268,6 +268,7 @@ class JobRequest(BaseModel):
     startBoostReward: float | None = None
     firstGaugeReward: float | None = None
     firstNitroReward: float | None = None
+    countdownThrottlePenalty: float | None = None
     entFinal: float | None = None
     seed: int | None = None
     workers: int | None = None
@@ -300,6 +301,7 @@ def job_command(job: dict[str, Any]) -> list[str]:
              "driftWidthReward": "--drift-width-reward", "startDrill": "--start-drill",
              "startBoostReward": "--start-boost-reward", "firstGaugeReward": "--first-gauge-reward",
              "firstNitroReward": "--first-nitro-reward",
+             "countdownThrottlePenalty": "--countdown-throttle-penalty",
              "seed": "--seed", "workers": "--workers"}
     for key, flag in flags.items():
         if job.get(key) is not None:

@@ -64,8 +64,10 @@ poetry run python train/evaluate.py runs/canal-s1/best.zip --ksv best.ksv
 | `--charger` | 打開充能器（預設關閉） |
 | `--wall-end 15` | 訓練局撞牆一步掉速 ≥ 15 km/h 就結束（預設；0 關閉，正式計時永遠跑完） |
 | `--nitro-cancel-penalty 5` | 噴射中放開 ↑ 每次扣 5 m（預設） |
-| `--drift-start-cost 0.5` / `--drift-repress-cost 1` | 每次開始甩尾扣 0.5 m、甩尾中重按甩尾鍵扣 1 m（預設） |
-| `--drift-width-reward 2` | 彎道內甩尾每秒加 2 × 胎痕寬度（預設） |
+| `--drift-start-cost 0.2` / `--drift-repress-cost 1` | 每次開始甩尾扣 0.2 m、甩尾中同方向重按甩尾鍵扣 1 m（預設；反方向按算反胎不扣） |
+| `--drift-width-reward 5` | 彎道內甩尾每秒加 5 × 胎痕寬度（預設） |
+| `--countdown-throttle-penalty 0.2` | 倒數中、起步加速窗口之前按住 ↑ 每步扣 0.2 m（預設） |
+| `--straight-rule-both-slots` | 直線「有存氣」指兩格都滿，一格時直線斷位照給（預設開） |
 | `--start-drill 0.2` | 20% 的訓練局是起步訓練場：從起點跑到 GO 後 12 秒（預設） |
 | `--start-boost-reward 30` / `--first-gauge-reward 20` / `--first-nitro-reward 10` | 起步加速、第一管（越早越多）、第一次噴氮的獎勵（預設） |
 

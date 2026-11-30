@@ -55,16 +55,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Reward and episode settings (passed to the Node environment)
     p.add_argument("--wall-penalty", type=float, default=0.4)
     p.add_argument("--gauge-reward", type=float, default=30.0, help="集滿一管算幾公尺（0 = 關；2026-11-30 起 100 → 30）")
-    p.add_argument("--mini-boost-reward", type=float, default=5.0, help="每次小噴加幾公尺")
+    p.add_argument("--mini-boost-reward", type=float, default=10.0, help="每次小噴加幾公尺（2026-12-01 起 5 → 10）")
     p.add_argument("--mini-boost-first-gauge-only", action=argparse.BooleanOptionalAction, default=True,
                    help="小噴獎勵只在第一管之前給（--no-mini-boost-first-gauge-only 全程都給）")
     p.add_argument("--wall-end", type=float, default=15.0,
                    help="訓練局撞牆一步掉速 ≥ 幾 km/h 就結束這一局（0 = 關；正式計時永遠跑完）")
     p.add_argument("--nitro-cancel-penalty", type=float, default=5.0, help="噴射中放開 ↑ 取消噴射，每次扣幾公尺")
     # Drift quality
-    p.add_argument("--drift-start-cost", type=float, default=0.5, help="每開始一次甩尾扣幾公尺")
+    p.add_argument("--drift-start-cost", type=float, default=0.2, help="每開始一次甩尾扣幾公尺（2026-12-01 起 0.5 → 0.2）")
     p.add_argument("--drift-repress-cost", type=float, default=1.0, help="甩尾中重按甩尾鍵，每次扣幾公尺")
-    p.add_argument("--drift-width-reward", type=float, default=2.0,
+    p.add_argument("--drift-width-reward", type=float, default=5.0,
                    help="彎道內甩尾每秒加幾公尺 × 胎痕寬度（cos 側滑角）")
     # Start drill and start rewards
     p.add_argument("--start-drill", type=float, default=0.2, help="訓練局裡起步訓練場的比例")
@@ -83,6 +83,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="直線上手上有存氣時甩尾不給集氣獎勵；彎道和沒存氣的直線（斷位，噴射中也算）照給（--no-gauge-context 關閉）")
     p.add_argument("--straight-drift-penalty", type=float, default=1.0,
                    help="直線上手上有存氣時每開始一次甩尾扣幾公尺（0 = 關）")
+    p.add_argument("--straight-rule-both-slots", action=argparse.BooleanOptionalAction, default=True,
+                   help="直線規則的「有存氣」指兩格都滿；只有一格時直線斷位照給（多甩一顆）。--no-straight-rule-both-slots 改回一格就算")
+    p.add_argument("--countdown-throttle-penalty", type=float, default=0.2,
+                   help="倒數中、起步加速窗口之前按住 ↑ 每步扣幾公尺（按住沒用，逼它在窗口內才按）")
     p.add_argument("--charger", action="store_true", help="開啟充能器（預設關閉）")
     # Practice starts (the 1 - official-start share)
     p.add_argument("--corner-start", type=float, default=0.0, help="練習局從彎前起步的比例")
@@ -128,6 +132,8 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "cornerDriftReward": args.corner_drift_reward,
         "gaugeRewardContext": args.gauge_context,
         "straightDriftPenalty": args.straight_drift_penalty,
+        "straightRuleBothSlots": args.straight_rule_both_slots,
+        "countdownThrottlePenalty": args.countdown_throttle_penalty,
         "charger": args.charger,
         "cornerStartProbability": args.corner_start,
         "cornerLeadMeters": args.corner_lead,
@@ -155,7 +161,7 @@ def eval_config(config: dict[str, Any]) -> dict[str, Any]:
 # Reward terms that only guide learning; --shaping-anneal scales them down to 0.
 SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftReward",
                 "nitroCancelPenalty", "driftStartCost", "driftRepressCost", "driftWidthReward",
-                "startBoostReward", "firstGaugeReward", "firstNitroReward")
+                "startBoostReward", "firstGaugeReward", "firstNitroReward", "countdownThrottlePenalty")
 
 
 def shaping_scale(anneal: list[float] | None, fraction: float) -> float:

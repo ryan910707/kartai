@@ -151,12 +151,13 @@ dialog pre { max-height: 60vh; overflow: auto; background: var(--bg); padding: 1
           <label>從哪個模型接著練<select id="c-init"></select><small>不選就是從零開始</small></label>
           <label>練多久（小時）<input type="number" id="c-hours" value="1" min="0.01" max="24" step="0.25"><small>0.01 到 24</small></label>
           <label>集氣獎勵<input type="number" id="c-gauge" placeholder="標準 30"><small>集滿一管氣算幾公尺，0 是關閉</small></label>
-          <label>小噴獎勵<input type="number" id="c-mini" placeholder="標準 5"><small>每次小噴算幾公尺（只在第一管之前給），0 是不啟用</small></label>
+          <label>小噴獎勵<input type="number" id="c-mini" placeholder="標準 10"><small>每次小噴算幾公尺（只在第一管之前給），0 是不啟用</small></label>
           <label>撞牆結束<input type="number" id="c-wallend" placeholder="標準 15"><small>訓練局撞牆一步掉速 ≥ 幾 km/h 就結束；0 關閉。正式計時永遠跑完</small></label>
           <label>噴射中放 ↑ 扣分<input type="number" id="c-ncancel" placeholder="標準 5" step="0.5"><small>放開 ↑ 取消噴射，每次扣幾公尺</small></label>
-          <label>甩尾成本<input type="number" id="c-dstart" placeholder="標準 0.5" step="0.1"><small>每開始一次甩尾扣幾公尺</small></label>
+          <label>甩尾成本<input type="number" id="c-dstart" placeholder="標準 0.2" step="0.1"><small>每開始一次甩尾扣幾公尺</small></label>
           <label>甩尾中重按扣分<input type="number" id="c-drepress" placeholder="標準 1" step="0.5"><small>已在甩尾時又按甩尾鍵，每次扣幾公尺</small></label>
-          <label>胎痕寬度獎勵<input type="number" id="c-dwidth" placeholder="標準 2" step="0.5"><small>彎道內甩尾每秒加幾公尺 × 胎痕寬度</small></label>
+          <label>胎痕寬度獎勵<input type="number" id="c-dwidth" placeholder="標準 5" step="0.5"><small>彎道內甩尾每秒加幾公尺 × 胎痕寬度</small></label>
+          <label>倒數提早按 ↑ 扣分<input type="number" id="c-cdthrottle" placeholder="標準 0.2" step="0.05"><small>起步加速窗口之前按住 ↑ 每步扣幾公尺</small></label>
           <label>起步訓練場比例<input type="number" id="c-drill" placeholder="標準 0.2" step="0.05" min="0" max="1"><small>訓練局裡從起點跑到 GO 後 12 秒就結束的比例</small></label>
           <label>起步加速獎勵<input type="number" id="c-sboost" placeholder="標準 30"><small>按出起步加速加幾公尺</small></label>
           <label>第一管獎勵<input type="number" id="c-fgauge" placeholder="標準 20"><small>第一管集滿加幾公尺，越早越多，GO 後 12 秒為 0</small></label>
@@ -389,7 +390,8 @@ $("c-go").onclick = () => submit({ track: selected, mode: "custom", hours: Numbe
   cornerStart: numberOrNull("c-cstart"), practiceNitros: numberOrNull("c-pnitro"), practiceSpeed: numberOrNull("c-pspeed"), entFinal: numberOrNull("c-entf"),
   wallEnd: numberOrNull("c-wallend"), nitroCancelPenalty: numberOrNull("c-ncancel"), driftStartCost: numberOrNull("c-dstart"),
   driftRepressCost: numberOrNull("c-drepress"), driftWidthReward: numberOrNull("c-dwidth"), startDrill: numberOrNull("c-drill"),
-  startBoostReward: numberOrNull("c-sboost"), firstGaugeReward: numberOrNull("c-fgauge"), firstNitroReward: numberOrNull("c-fnitro") });
+  startBoostReward: numberOrNull("c-sboost"), firstGaugeReward: numberOrNull("c-fgauge"), firstNitroReward: numberOrNull("c-fnitro"),
+  countdownThrottlePenalty: numberOrNull("c-cdthrottle") });
 $("search").oninput = renderTracks;
 $("filters").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filter = b.dataset.f; [...$("filters").children].forEach(c => c.classList.toggle("on", c === b)); renderTracks(); };
 $("run-tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (!b) return; runTab = b.dataset.t; [...$("run-tabs").children].forEach(c => c.classList.toggle("on", c === b)); renderRuns(); };

@@ -17,7 +17,7 @@ import { K } from "./kartsim.ts";
 import { createKart, DEFAULT_KART, type KartConfig } from "./kart.ts";
 import { InputBridge, NEUTRAL_ACTION, type KartAction } from "./input-bridge.ts";
 import { TransformAnimation } from "./transform-animation.ts";
-import { RaceStepper, COUNTDOWN_MS, type ReplaySimConfig, type StepResult as FrameStepResult }
+import { RaceStepper, COUNTDOWN_MS, START_BOOST_WINDOW_MS, type ReplaySimConfig, type StepResult as FrameStepResult }
   from "../../KartSim/client/src/kartai/replay-core.ts";
 import type { TrackBundle, RouteFrame, Vec3 } from "./load-track.ts";
 import { findCorners, lapDistance, cornerAt, nextCorner, type CornerMap } from "./corners.ts";
@@ -53,6 +53,15 @@ export interface EnvConfig {
   gaugeRewardContext: boolean;
   /** Metres deducted per drift started on a straight while a nitro is in stock (0 = off). */
   straightDriftPenalty: number;
+  /**
+   * "In stock" for the straight rule above means both nitro slots full, not
+   * just one: with one in stock a 斷位 on a straight still pays, so the kart
+   * can build the next gauge (多甩一顆) and take the next corner with a long
+   * drag drift (拖飄). The user's rule, 2026-12-01.
+   */
+  straightRuleBothSlots: boolean;
+  /** Official start: metres deducted per step that holds ↑ during the countdown before the start-boost window. */
+  countdownThrottlePenalty: number;
   /** Metres awarded once per corner pass, the first time the kart drifts in it. R5 (0 = off). */
   cornerDriftReward: number;
   /** The engine-grade-9 charger (充能器). Off: not trained for now. */
@@ -108,6 +117,8 @@ export const DEFAULT_ENV: EnvConfig = {
   gaugeRewardLive: false,
   gaugeRewardContext: false,
   straightDriftPenalty: 0,
+  straightRuleBothSlots: false,
+  countdownThrottlePenalty: 0,
   cornerDriftReward: 0,
   charger: false,
   miniBoostFirstGaugeOnly: false,
@@ -362,6 +373,8 @@ export class KartEnv {
   private drill = false;
   /** Drift tracking: direction of the drift in progress (steer 1 left / 2 right), and a release waiting to be classed. */
   private driftSteer = 0;
+  /** The last drift end was counted as a release (an arrow let go); a counter-drift may still follow. */
+  private lastEndRelease = false;
   private pendingRelease: { atMs: number; steer: number } | undefined;
   private cornerEntrySpeed = 0;
   /** Per-step results the reward needs (set in advance()). */
@@ -441,6 +454,7 @@ export class KartEnv {
     this.cornerIndex = -1;
     this.cornerDrifted = false;
     this.driftSteer = 0;
+    this.lastEndRelease = false;
     this.pendingRelease = undefined;
     this.cornerEntrySpeed = 0;
     this.skill = freshSkill();
@@ -498,6 +512,9 @@ export class KartEnv {
     const speedBefore = this.kart.displaySpeedKmh();
     const hadFirstFill = this.skill.firstFillMs >= 0;
     const hadFirstNitro = this.skill.firstNitroMs >= 0;
+    // Keys land on the step's first frame; holding ↑ before the start-boost window does nothing (the kart is locked).
+    const msToGoAtKeys = this.msToGo - cfg.frameMs;
+    const earlyThrottle = this.official && action.throttle === 1 && msToGoAtKeys > START_BOOST_WINDOW_MS;
     const stepResult = this.advance(action);
     const route = stepResult.route;
 
@@ -532,6 +549,7 @@ export class KartEnv {
     if (cfg.driftWidthReward > 0 && this.released && runtime.activeDrift && context === "corner")
       reward += cfg.driftWidthReward * this.markWidth() * cfg.tickMs / 1000;
     reward -= cfg.nitroCancelPenalty * this.stepNitroCancels;
+    if (earlyThrottle) reward -= cfg.countdownThrottlePenalty;
     // The start (races and start drills from the start line).
     if (this.official) {
       reward += cfg.startBoostReward * this.input.startBoosts;
@@ -613,7 +631,12 @@ export class KartEnv {
       if (this.pendingRelease && opposite(this.pendingRelease.steer, action.steer)) {
         s.driftEndCounterDrift += 1;
         this.pendingRelease = undefined;
+      } else if (driftingBefore && opposite(this.driftSteer, action.steer)) {
+        // A counter-drift however the keys were released (arrow first, or a longer gap): never a re-press.
+        s.driftEndCounterDrift += 1;
+        if (this.lastEndRelease) { s.driftEndRelease -= 1; this.lastEndRelease = false; }
       } else if (driftingBefore) {
+        // Only a re-press toward the same side is the mid-drift spamming that costs.
         s.driftRepresses += 1;
         this.stepRepresses = 1;
       }
@@ -622,11 +645,13 @@ export class KartEnv {
     if (!activeBefore && active) {
       s.drifts += 1;
       this.driftSteer = action.steer;
+      this.lastEndRelease = false;
     } else if (activeBefore && !active) {
+      this.lastEndRelease = false;
       if (wallHit) s.driftEndWall += 1;
       else if (action.drift === 1 && last.drift === 1 && opposite(this.driftSteer, action.steer)) s.driftEndCounterSteer += 1;
       else if (action.drift !== 1 && last.drift === 1) this.pendingRelease = { atMs: clock, steer: this.driftSteer };
-      else s.driftEndRelease += 1;
+      else { s.driftEndRelease += 1; this.lastEndRelease = true; }
     }
     if (active) {
       s.driftTicks += 1;
@@ -655,7 +680,9 @@ export class KartEnv {
    */
   private driveContext(route: any): DriveContext {
     if (cornerAt(this.corners, lapDistance(this.corners, route), CORNER_LEAD_IN_M) >= 0) return "corner";
-    return this.kart.runtime.speedSlots[0] === 6 ? "straight-nitro" : "straight-empty";
+    const slots = this.kart.runtime.speedSlots;
+    const stocked = this.config.straightRuleBothSlots ? slots[0] === 6 && slots[1] === 6 : slots[0] === 6;
+    return stocked ? "straight-nitro" : "straight-empty";
   }
 
   /**

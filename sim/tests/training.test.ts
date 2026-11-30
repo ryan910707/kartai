@@ -193,3 +193,41 @@ test("噴射中放開 ↑：每次扣分", () => {
   assert.equal((env as any).skill.nitroCancels, 1);
   assert.ok(Math.abs(b.reward - a.reward - 5) < 1e-6);
 });
+
+test("反胎：先放方向鍵、再反方向按甩尾，也算反胎、不扣重按分；同方向重按才扣", () => {
+  const env = new KartEnv(track, { driftRepressCost: 1 });
+  launch(env, 40);
+  for (let i = 0; i < 8; i++) env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 });
+  env.step({ steer: 0, throttle: 1, drift: 1, boost: 0 });          // arrow up first: the drift ends
+  env.step({ steer: 2, throttle: 1, drift: 0, boost: 0 });          // then the drift key
+  assert.ok(env.kart.state.drifting, "還在甩尾的餘勢中");
+  env.step({ steer: 2, throttle: 1, drift: 1, boost: 0 });          // opposite side, drift again
+  const s = (env as any).skill;
+  assert.equal(s.driftRepresses, 0);
+  assert.equal(s.driftEndCounterDrift, 1);
+  assert.equal(s.driftEndRelease, 0);
+});
+
+test("倒數中提早按住 ↑ 扣分；窗口內按才不扣", () => {
+  const env = new KartEnv(track, { countdownThrottlePenalty: 0.2, wallPenalty: 0 });
+  const ref = new KartEnv(track, { wallPenalty: 0 });
+  env.reset({ official: true }); ref.reset({ official: true });
+  const early = env.step(THROTTLE), earlyRef = ref.step(THROTTLE);      // ~1.5 s before GO
+  assert.ok(Math.abs(earlyRef.reward - early.reward - 0.2) < 1e-6);
+  while (env.msToGo > 100) { env.step({ ...THROTTLE, throttle: 0 }); ref.step({ ...THROTTLE, throttle: 0 }); }
+  const inWindow = env.step(THROTTLE), inWindowRef = ref.step(THROTTLE);
+  assert.ok(Math.abs(inWindowRef.reward - inWindow.reward) < 1e-6);
+});
+
+test("直線規則看兩格：只有一格存氣時直線斷位照給集氣獎勵、不扣分", () => {
+  const one = new KartEnv(track, { straightRuleBothSlots: true });
+  launch(one, 30);
+  one.kart.runtime.speedSlots[0] = 6;
+  assert.equal((one as any).driveContext(one.world.getRouteState(one.kart)), "straight-empty");
+  one.kart.runtime.speedSlots[1] = 6;
+  assert.equal((one as any).driveContext(one.world.getRouteState(one.kart)), "straight-nitro");
+  const old = new KartEnv(track);
+  launch(old, 30);
+  old.kart.runtime.speedSlots[0] = 6;
+  assert.equal((old as any).driveContext(old.world.getRouteState(old.kart)), "straight-nitro");
+});
