@@ -9,25 +9,25 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Some generated modules touch `document` at import time (same stub as world.test.mjs).
 (globalThis as any).document ??= { createElement: () => ({ relList: { supports: () => true } }) };
 
 const CLIENT_SRC = "../../KartSim/client/src";
-const { parseResourceManifest } = await import(`${CLIENT_SRC}/resources/manifest.ts`);
-const { decodeArchiveIndex } = await import(`${CLIENT_SRC}/resources/archive-index.ts`);
-const { RhoReader } = await import(`${CLIENT_SRC}/codecs/rho.ts`);
-const { installWorldOverrides } = await import(`${CLIENT_SRC}/world/install.ts`);
-const { createTrackWorld } = await import(`${CLIENT_SRC}/world/create-track-world.ts`);
-const { StaticTrackSurface } = await import(`${CLIENT_SRC}/world/static-track-surface.ts`);
-const { ObstacleSurface } = await import(`${CLIENT_SRC}/world/obstacle-surface.ts`);
-const { y9, YW, Fl, Ri, Vm } = await import(`${CLIENT_SRC}/generated/formats.js`);
-const { _L: TrackWorld } = await import(`${CLIENT_SRC}/generated/world.js`);
-const { Oo, di0, AL } = await import(`${CLIENT_SRC}/generated/driving.js`);
-const { T2 } = await import(`${CLIENT_SRC}/generated/vendor.js`);
-const { NormalRaceCoordinator } = await import(`${CLIENT_SRC}/vehicle/normal-race-coordinator.ts`);
-const { testTuning } = await import(`${CLIENT_SRC}/driving/item-test-fixtures.ts`);
+const { parseResourceManifest } = await import(pathToFileURL(`${CLIENT_SRC}/resources/manifest.ts`).href);
+const { decodeArchiveIndex } = await import(pathToFileURL(`${CLIENT_SRC}/resources/archive-index.ts`).href);
+const { RhoReader } = await import(pathToFileURL(`${CLIENT_SRC}/codecs/rho.ts`).href);
+const { installWorldOverrides } = await import(pathToFileURL(`${CLIENT_SRC}/world/install.ts`).href);
+const { createTrackWorld } = await import(pathToFileURL(`${CLIENT_SRC}/world/create-track-world.ts`).href);
+const { StaticTrackSurface } = await import(pathToFileURL(`${CLIENT_SRC}/world/static-track-surface.ts`).href);
+const { ObstacleSurface } = await import(pathToFileURL(`${CLIENT_SRC}/world/obstacle-surface.ts`).href);
+const { y9, YW, Fl, Ri, Vm } = await import(pathToFileURL(`${CLIENT_SRC}/generated/formats.js`).href);
+const { _L: TrackWorld } = await import(pathToFileURL(`${CLIENT_SRC}/generated/world.js`).href);
+const { Oo, di0, AL } = await import(pathToFileURL(`${CLIENT_SRC}/generated/driving.js`).href);
+const { T2 } = await import(pathToFileURL(`${CLIENT_SRC}/generated/vendor.js`).href);
+const { NormalRaceCoordinator } = await import(pathToFileURL(`${CLIENT_SRC}/vehicle/normal-race-coordinator.ts`).href);
+const { testTuning } = await import(pathToFileURL(`${CLIENT_SRC}/driving/item-test-fixtures.ts`).href);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIRROR = path.resolve(here, "../../KartSim/mirror");

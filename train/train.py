@@ -475,7 +475,15 @@ def main(argv: list[str] | None = None) -> None:
     write_status(run_dir, state, bestMs=best, ended=datetime.now().isoformat(timespec="seconds"))
 
 
+def keep_awake() -> None:
+    """Windows: keep the PC from idle-sleeping while this process trains (the Mac uses caffeinate)."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
+
 def train(args: argparse.Namespace, name: str, run_dir: Path) -> float | None:
+    keep_awake()
 
     torch.set_num_threads(2)   # leave the cores to the Node workers
     config = env_config(args)

@@ -1,0 +1,85 @@
+# kartai：給 Claude Code 的交接說明
+
+這個專案用強化學習（PPO）訓練 KartRider AI，在 KartSim 網頁版的物理引擎上跑（無畫面、加速）。所有成績都是**網頁版模擬成績**，不是真實客戶端成績。預設車子是 **1587 疾影 迅**，第一張地圖是城鎮運河 `village_I04`。
+
+詳細的設計決定和歷史在 `DECISIONS.md`（按編號，最新的在後面），使用方式在 `README.md`。
+
+## 使用者的規則（一定要遵守）
+
+- **開訓練之前要先問**。準備工作可以先做，做完回報，等使用者說「開始」才跑。
+- **跑任何重的東西（安裝、長時間計算）前先說明用途**。
+- **只在使用者要求時 commit / push**。
+- Python 一律用 **Poetry**（`poetry run …`、`poetry install`），不要直接用 pip 或 venv。
+- 使用者是 KartRider 老玩家。他說的遊戲技巧是事實，不要另外寫程式去「驗證」：
+  - 最佳跑法：除了起跑到第一管之前，全程氮氣覆蓋；有氣就開，↑ 幾乎不放（放開 ↑ 會取消噴射）。
+  - 每個彎都甩尾，噴射中也一樣；兩格滿了過彎還是要甩，所以沒有「浪費集氣」懲罰。
+  - 直線：兩格都滿就不甩、直接衝；沒滿就斷位存氣（「多甩一顆」，下一個彎用大拖飄）。
+  - 好的甩尾是一個彎按一次甩尾、左右鍵調角度、反方向鍵收尾（最佳化）或反方向再按甩尾（反胎）。胎痕越寬越快。
+  - 理想起步：起步加速 → 斷位加小噴 → 斷位加小噴 → 第一管直接噴。
+  - 二段加速是自動的；充能器先不訓練（環境預設關閉）。
+- 暫時不做示範預訓練（BC），使用者想看純 RL 能跑到哪。
+
+## 架構
+
+| 位置 | 內容 |
+|---|---|
+| `../KartSim/` | 遊戲本體（上游 `kbl13350/KartSim`）。我們的修改在分支 **`kartai-overlay`**，推到使用者的 fork `git@github.com:ryan910707/KartSim.git`（remote `mine`） |
+| `../KartSim/client/src/kartai/replay-core.ts` | **步進程式**（按鍵 → 物理幀 → 氮氣 → 變形槽），訓練和遊戲裡的「真實回放」共用。**改步進一定要改這裡**，否則真實回放會跟訓練對不上 |
+| `../KartSim/client/src/kartai/true-replay.ts` | 真實回放：在遊戲裡用 AI 按鍵重跑，畫面和遊玩一樣 |
+| `sim/` | Node + TypeScript 無畫面環境（`env.ts` 是獎勵、觀測、結束條件），`worker.ts` 一個行程跑多個環境 |
+| `train/` | Python：`train.py` PPO 訓練、`evaluate.py`、`kart_env.py`（Python ↔ Node 通訊） |
+| `dashboard/` | 控制面板，FastAPI，port 8790 |
+| `runs/` | 訓練輸出（不在 git 裡）：`config.json`、`metrics.jsonl`、`best.zip`、`replays/best.ksv` |
+
+重要事實：
+- 一個動作 32 ms = 兩個 16 ms 物理幀（2026-11-30 起；舊的回放是 32 ms 一幀）。
+- 碰撞箱用規格表的 `footprintExtent0/1`（1587：半寬 0.721、半長 0.969 m）。
+- 觀測值 63 維；換觀測值舊模型就不能接著練。
+- `npm run replay-check -- <檔案.ksv>` 在 Node 重跑回放、比對訓練時的檢查點，**必須是偏差 0**。
+- KartSim 的 `body.right` 指向車子的**左邊**。路線狀態從最後一段、第 0 圈開始，`lap > laps` 才算完賽。
+- 正式比賽有 7 秒倒數，GO 在影子時間軸的 7000 ms，GO ±100 ms 內按下或放開 ↑ 會觸發起步加速。
+
+## 常用指令（在 `kartai/` 執行）
+
+```sh
+npm test                                   # Node 測試（約 66 個）
+poetry run pytest -q                       # Python 測試
+poetry run python dashboard/server.py      # 控制面板 http://127.0.0.1:8790
+poetry run python train/train.py --name F3 --hours 0.5 --init-from runs/<上一組>/best.zip --official-start 1 --shaping-anneal 0.5 0.9
+npm run replay-check -- ../../kartai/runs/<任務>/replays/best.ksv
+```
+
+看回放要 KartSim 的 Docker：`cd ../KartSim && ./docker-start.sh`，打開 http://localhost:8780。最後一行「unbound variable」是腳本印訊息的 bug，容器其實正常。
+
+## 目前進度（2026-12-01）
+
+| 任務 | 設定 | 結果 |
+|---|---|---|
+| E0 | 舊環境 40 分鐘 | 74.66 s（換新物理後重跑同一模型 72.86 s） |
+| F1 | 從 E0 接著練 30 分鐘：撞牆結束、甩尾成本 0.5、胎痕獎勵 2、起步訓練場 20% | **69.61 s**；甩尾亂按和放 ↑ 修好了，但約 23% 的彎不甩、起步加速 0 次 |
+| F2 | 從 F1 接著練 30 分鐘：拔掉中途起步、甩尾成本 0.2、胎痕獎勵 5、倒數提早按 ↑ 扣分、小噴 10、直線規則看兩格 | 最佳 69.82 s，**近 30 輪中位數 71.48 s（F1 73.33 s）**；第一管後氮氣覆蓋 89%（F1 81%）、甩尾中重按 1.7 次（F1 6.9）、撞牆 0.4 次；但彎道甩尾率 68%（更低），起步加速仍 0 次：倒數中從 −1.4 秒就按住 ↑ 不放，0.2 m/步的扣分不夠 |
+
+下一步的想法：
+- 起步加速完全沒學會（訓練局也是 0%），代表探索不到：倒數時「按住 ↑」的機率接近 100%。需要更強的做法（例如起步訓練場裡隨機在 GO 前後才把 ↑ 交給 AI，讓它體驗到窗口內按下的獎勵）。
+- 彎道甩尾率偏低（68–77%）：有些彎用一般轉向過，要找原因（甩尾成本？胎痕獎勵只在甩尾中給？）。
+- 技巧獎勵遞減有門檻（連續 5 輪：完賽、第一管後氮氣覆蓋 ≥ 95%、彎道甩尾 ≥ 90%、每彎甩尾 ≤ 2、起步 12 秒不退步）。到目前為止還沒有達標過。
+- 可能要做：從 AI 自己跑過的狀態中途起步（還原速度、甩尾、氮氣）。
+
+## Windows 安裝（9700X）
+
+1. 安裝 Git、Git LFS、Node **22.15 以上**（用到 `module.registerHooks`）、Python 3.12、Poetry；看回放才需要 Docker Desktop。
+2. 取得程式碼（遊戲資源從上游下載，fork 沒有 LFS 檔案）：
+   ```sh
+   mkdir kartrider_ai && cd kartrider_ai
+   git clone https://github.com/kbl13350/KartSim.git
+   cd KartSim && git lfs pull
+   git remote add mine git@github.com:ryan910707/KartSim.git
+   git fetch mine kartai-overlay && git checkout -b kartai-overlay mine/kartai-overlay
+   cd client && npm ci && cd ../..
+   git clone git@github.com:ryan910707/kartai.git
+   cd kartai && poetry install && npm test && poetry run pytest -q
+   ```
+   `KartSim` 和 `kartai` 必須在同一層資料夾。
+3. 要接著練的模型（例如 `runs/<任務>/best.zip` 和它的 `config.json`）從 Mac 另外複製過來，放在同樣的 `runs/<任務>/` 底下。
+4. 9700X 是 8 核 16 執行緒、32 GB，可以用 `--workers 12` 到 `14`。
+5. 電源計畫設成不睡眠。`train.py` 在 Windows 上也會要求系統訓練中不要閒置睡眠。

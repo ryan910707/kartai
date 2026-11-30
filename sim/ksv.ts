@@ -7,7 +7,7 @@
  * time-attack record export uses (generated/timeattack.js → Pt, ph0, Ff).
  */
 import path from "node:path";
-import { KARTSIM_ROOT } from "./kartsim.ts";
+import { KARTSIM_ROOT, importPath } from "./kartsim.ts";
 import type { TraceFrame } from "./env.ts";
 import { actionState, checkpointDue, encodeKeyLog as encodeLog, parseKeyLog,
   type KartaiKeyLog, type ReplaySimConfig } from "../../KartSim/client/src/kartai/replay-core.ts";
@@ -15,7 +15,7 @@ import { actionState, checkpointDue, encodeKeyLog as encodeLog, parseKeyLog,
 let timeattackPromise: Promise<any> | undefined;
 function timeattack(): Promise<any> {
   // Loaded on demand: the module is large and training does not need it.
-  return timeattackPromise ??= import(path.join(KARTSIM_ROOT, "client/src/generated/timeattack.js"));
+  return timeattackPromise ??= importPath(path.join(KARTSIM_ROOT, "client/src/generated/timeattack.js"));
 }
 
 /** zCeiling of every p3553 track except transformer_R02 (generated/timeattack.js `B6`). */

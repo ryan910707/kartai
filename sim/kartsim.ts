@@ -8,7 +8,7 @@
  * dynamic import.
  */
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 (globalThis as any).document ??= {
   createElement: () => ({ relList: { supports: () => true } }),
@@ -18,7 +18,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const KARTSIM_ROOT = path.resolve(here, "../../KartSim");
 export const MIRROR_DIR = path.join(KARTSIM_ROOT, "mirror");
 const SRC = path.join(KARTSIM_ROOT, "client/src");
-const load = (relative: string) => import(path.join(SRC, relative));
+/** Import a file by path; a file:// URL so absolute paths also work on Windows ("C:\\…"). */
+export const importPath = (file: string) => import(pathToFileURL(file).href);
+const load = (relative: string) => importPath(path.join(SRC, relative));
 
 const [
   manifest, archiveIndex, rho, binaryXml, worldInstall, createWorld, staticSurface,

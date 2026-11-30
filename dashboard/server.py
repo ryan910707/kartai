@@ -86,11 +86,27 @@ def pid_alive(pid: int | None) -> bool:
     process = PROCESSES.get(pid)
     if process is not None:
         return process.poll() is None
+    if sys.platform == "win32":
+        return windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
         return True
     except (ProcessLookupError, PermissionError):
         return False
+
+
+def windows_pid_alive(pid: int) -> bool:
+    """On Windows os.kill(pid, 0) terminates the process, so ask the kernel instead."""
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 # ---------------------------------------------------------------- tracks

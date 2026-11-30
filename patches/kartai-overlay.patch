@@ -1122,6 +1122,53 @@ index c2ac9d4e..3ba6bbb0 100644
      if (host.session.tachometer) dependencies.refreshTachometer(host.session.tachometer);
      stage.ui?.gameplayUi?.startBoostGaugeFull();
    }
+diff --git a/client/src/timeattack/ghost-menu-import.ts b/client/src/timeattack/ghost-menu-import.ts
+index d08138bf..d24fbfb4 100644
+--- a/client/src/timeattack/ghost-menu-import.ts
++++ b/client/src/timeattack/ghost-menu-import.ts
+@@ -1,4 +1,19 @@
+ import { tr } from "../i18n/locale";
++import { parseKeyLog } from "../kartai/replay-core";
++import { noteReplayRecorded } from "./ready-replays";
++
++/**
++ * The record key for an imported kartai replay: the track's record key plus
++ * `\0kartai:<hash>`, so each AI file is its own 我的回放 entry and the
++ * player's own record ghost for the track is left alone. The same file
++ * imported twice gets the same key.
++ */
++export function kartaiReplayKey(recordKey: string, description: string | undefined, bytes: Uint8Array): string {
++  if (!parseKeyLog(description)) return recordKey;
++  let hash = 0x811c9dc5;
++  for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i]!, 0x01000193) >>> 0;
++  return `${recordKey}\0kartai:${hash.toString(16).padStart(8, "0")}`;
++}
+ /** Import, export, and track-switch workflow for the Ghost menu. */
+ 
+ export interface GhostImportSelection {
+@@ -49,7 +64,7 @@ export interface GhostMenuHost {
+ 
+ export interface GhostMenuImportDependencies {
+   decodeKsv(bytes: Uint8Array): {
+-    info: { players: Array<{ equipment: { kart?: unknown } }> };
++    info: { players: Array<{ equipment: { kart?: unknown } }>; description?: string };
+     zCeiling: number;
+   };
+   toGhostRecord(info: unknown, speedVersion: unknown): GhostImportResult;
+@@ -111,8 +126,12 @@ export async function importSelectedGhostFile(host: GhostMenuHost,
+     const kartName = kartId === undefined ? ""
+       : (await host.options.resolveGhostKartTitle(kartId)) ?? "";
+     if (!host.isCurrentImport(revision)) return;
+-    await host.options.importGhost(imported.key, imported.sources,
++    // kartai: every AI replay keeps its own card in 我的回放 instead of taking the
++    // track's record slot (which holds one ghost and would be overwritten).
++    const key = kartaiReplayKey(imported.key, info.description, bytes);
++    await host.options.importGhost(key, imported.sources,
+       { ...imported.summary, kartName }, bytes);
++    if (key !== imported.key) noteReplayRecorded(key);
+     if (!host.isCurrentImport(revision)) return;
+     const frameCount = Math.max(...imported.sources.map(source =>
+       source.record.stamps.length));
 diff --git a/client/src/timeattack/ready-replays.ts b/client/src/timeattack/ready-replays.ts
 index 3345c8d7..a16cba57 100644
 --- a/client/src/timeattack/ready-replays.ts

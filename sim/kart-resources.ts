@@ -10,11 +10,11 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
-import { KARTSIM_ROOT, MIRROR_DIR } from "./kartsim.ts";
+import { KARTSIM_ROOT, MIRROR_DIR, importPath } from "./kartsim.ts";
 
 const SRC = path.join(KARTSIM_ROOT, "client/src");
-const { Rho5Reader } = await import(path.join(SRC, "codecs/rho5.ts"));
-const { x1: parseXml, j0: attribute } = await import(path.join(SRC, "generated/formats.js"));
+const { Rho5Reader } = await importPath(path.join(SRC, "codecs/rho5.ts"));
+const { x1: parseXml, j0: attribute } = await importPath(path.join(SRC, "generated/formats.js"));
 
 export type { KartVisual } from "../../KartSim/client/src/kartai/replay-core.ts";
 import type { KartVisual } from "../../KartSim/client/src/kartai/replay-core.ts";
