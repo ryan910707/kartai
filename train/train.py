@@ -54,8 +54,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--note", default="")
     # Reward and episode settings (passed to the Node environment)
     p.add_argument("--wall-penalty", type=float, default=0.4)
-    p.add_argument("--gauge-reward", type=float, default=100.0, help="集滿一管算幾公尺（0 = 關）")
-    p.add_argument("--mini-boost-reward", type=float, default=0.0)
+    p.add_argument("--gauge-reward", type=float, default=30.0, help="集滿一管算幾公尺（0 = 關；2026-11-30 起 100 → 30）")
+    p.add_argument("--mini-boost-reward", type=float, default=5.0, help="每次小噴加幾公尺")
+    p.add_argument("--mini-boost-first-gauge-only", action=argparse.BooleanOptionalAction, default=True,
+                   help="小噴獎勵只在第一管之前給（--no-mini-boost-first-gauge-only 全程都給）")
+    p.add_argument("--wall-end", type=float, default=15.0,
+                   help="訓練局撞牆一步掉速 ≥ 幾 km/h 就結束這一局（0 = 關；正式計時永遠跑完）")
+    p.add_argument("--nitro-cancel-penalty", type=float, default=5.0, help="噴射中放開 ↑ 取消噴射，每次扣幾公尺")
+    # Drift quality
+    p.add_argument("--drift-start-cost", type=float, default=0.5, help="每開始一次甩尾扣幾公尺")
+    p.add_argument("--drift-repress-cost", type=float, default=1.0, help="甩尾中重按甩尾鍵，每次扣幾公尺")
+    p.add_argument("--drift-width-reward", type=float, default=2.0,
+                   help="彎道內甩尾每秒加幾公尺 × 胎痕寬度（cos 側滑角）")
+    # Start drill and start rewards
+    p.add_argument("--start-drill", type=float, default=0.2, help="訓練局裡起步訓練場的比例")
+    p.add_argument("--start-drill-seconds", type=float, default=12.0, help="起步訓練場在 GO 後幾秒結束")
+    p.add_argument("--start-boost-reward", type=float, default=30.0, help="起步加速加幾公尺（正式起點的局）")
+    p.add_argument("--first-gauge-reward", type=float, default=20.0,
+                   help="第一管集滿加幾公尺，GO 後 12 秒才集滿就是 0")
+    p.add_argument("--first-nitro-reward", type=float, default=10.0, help="第一次噴出氮氣加幾公尺")
     p.add_argument("--official-start", type=float, default=0.25, help="從正式起點出發的比例")
     # Skill shaping (M3.6). R1, R2, R5 are on by default (the user's choice, 2026-11-30).
     p.add_argument("--nitro-reward", type=float, default=2.0, help="R1：噴射中每秒加幾公尺（0 = 關）")
@@ -73,8 +90,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--practice-nitros", type=int, default=0, help="練習局開局有幾格氮氣（0–2）")
     p.add_argument("--practice-speed", type=float, default=0.0, help="練習局起步速度 km/h（0 = 靜止）")
     p.add_argument("--shaping-anneal", type=float, nargs=2, default=None, metavar=("START", "END"),
-                   help="技巧獎勵（集氣、小噴、氮氣、彎道甩尾）從訓練時間的 START 比例開始線性降到 END 時為 0，"
-                        "例如 0.5 0.9；不填就不降")
+                   help="技巧獎勵最早從訓練時間的 START 比例開始降，花 END − START 的時間降到 0，例如 0.5 0.9；"
+                        "不填就不降。預設要先通過技巧門檻（--anneal-gate）才開始降")
+    p.add_argument("--anneal-gate", action=argparse.BooleanOptionalAction, default=True,
+                   help="技巧都達標（連續 --gate-rounds 輪）才開始遞減，遞減中技巧退步就暫停（--no-anneal-gate 純看時間）")
+    p.add_argument("--gate-rounds", type=int, default=5, help="連續幾輪達標才開始遞減")
+    p.add_argument("--gate-nitro", type=float, default=0.95, help="門檻：第一管後氮氣覆蓋率")
+    p.add_argument("--gate-corner", type=float, default=0.9, help="門檻：彎道甩尾率")
+    p.add_argument("--gate-drifts-per-corner", type=float, default=2.0, help="門檻：每彎甩尾次數最多幾次")
+    p.add_argument("--gate-start-progress", type=float, default=0.95,
+                   help="門檻：GO 後 12 秒距離至少是目前最好的幾倍")
+    p.add_argument("--gate-start-boost", action="store_true", help="門檻也要求按出起步加速（預設不要求）")
     # PPO
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--ent", type=float, default=0.01, help="探索力度（entropy 係數）")
@@ -107,11 +133,29 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "cornerLeadMeters": args.corner_lead,
         "practiceNitros": args.practice_nitros,
         "practiceSpeedKmh": args.practice_speed,
+        "miniBoostFirstGaugeOnly": args.mini_boost_first_gauge_only,
+        "wallEndSpeedLossKmh": args.wall_end,
+        "nitroCancelPenalty": args.nitro_cancel_penalty,
+        "driftStartCost": args.drift_start_cost,
+        "driftRepressCost": args.drift_repress_cost,
+        "driftWidthReward": args.drift_width_reward,
+        "startDrillProbability": args.start_drill,
+        "startDrillSeconds": args.start_drill_seconds,
+        "startBoostReward": args.start_boost_reward,
+        "firstGaugeReward": args.first_gauge_reward,
+        "firstNitroReward": args.first_nitro_reward,
     }
 
 
+def eval_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The timed race always runs the whole race: no wall ending, no start drills."""
+    return {**config, "wallEndSpeedLossKmh": 0, "startDrillProbability": 0}
+
+
 # Reward terms that only guide learning; --shaping-anneal scales them down to 0.
-SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftReward")
+SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftReward",
+                "nitroCancelPenalty", "driftStartCost", "driftRepressCost", "driftWidthReward",
+                "startBoostReward", "firstGaugeReward", "firstNitroReward")
 
 
 def shaping_scale(anneal: list[float] | None, fraction: float) -> float:
@@ -126,6 +170,64 @@ def shaping_scale(anneal: list[float] | None, fraction: float) -> float:
     return (end - fraction) / (end - start)
 
 
+class AnnealGate:
+    """Decides when the skill rewards may be lowered: only once the timed race
+    shows the skills for `rounds` rounds in a row. While lowering, a round that
+    falls clearly below the thresholds pauses it (the scale stays put)."""
+
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.state = "waiting"           # waiting → annealing (⇄ paused) → done
+        self.streak = 0
+        self.progress = 0.0              # share of the lowering done, 0..1
+        self.best_start_progress: float | None = None
+        self.checks: dict[str, bool] = {}
+
+    def check(self, result: dict[str, Any], skill: dict[str, Any] | None, slack: float = 0.0) -> dict[str, bool]:
+        a = self.args
+        skill = skill or {}
+        start = result.get("startProgress", -1)
+        start_ok = start >= 0 and (self.best_start_progress is None or
+                                   start >= (a.gate_start_progress - slack) * self.best_start_progress)
+        checks = {
+            "finished": bool(result.get("finished")),
+            "nitro": (skill.get("nitroUptimeAfterFirstFill") or 0) >= a.gate_nitro - slack,
+            "corner": (skill.get("cornerDriftRate") or 0) >= a.gate_corner - slack,
+            "driftsPerCorner": (skill.get("driftsPerCorner") if skill.get("driftsPerCorner") is not None
+                                else 99) <= a.gate_drifts_per_corner + slack * 10,
+            "start": start_ok,
+        }
+        if a.gate_start_boost:
+            checks["startBoost"] = bool(result.get("startBoost"))
+        return checks
+
+    def update(self, result: dict[str, Any], skill: dict[str, Any] | None, fraction: float, step: float) -> float:
+        """One round: `fraction` = share of run time used, `step` = share used since the last round."""
+        a = self.args
+        start = result.get("startProgress", -1)
+        self.checks = self.check(result, skill)
+        if start >= 0:
+            self.best_start_progress = max(self.best_start_progress or 0.0, start)
+        if self.state == "waiting":
+            self.streak = self.streak + 1 if all(self.checks.values()) else 0
+            if self.streak >= a.gate_rounds and fraction >= a.shaping_anneal[0]:
+                self.state = "annealing"
+        elif self.state in ("annealing", "paused"):
+            # Pause on a clear drop (5 points of slack), resume when back.
+            healthy = all(self.check(result, skill, slack=0.05).values())
+            self.state = "annealing" if healthy else "paused"
+            if healthy:
+                length = max(1e-6, a.shaping_anneal[1] - a.shaping_anneal[0])
+                self.progress = min(1.0, self.progress + step / length)
+                if self.progress >= 1.0:
+                    self.state = "done"
+        return 1.0 - self.progress
+
+    def summary(self) -> dict[str, Any]:
+        return {"state": self.state, "streak": self.streak, "progress": round(self.progress, 3),
+                "checks": self.checks}
+
+
 def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
     """Skill metrics pooled over episodes (ratios of sums, so long episodes weigh more)."""
     def total(key: str) -> float:
@@ -135,7 +237,11 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         return round(a / b, 4) if b > 0 else None
 
     n = len(episodes)
-    fills = [e["firstFillMs"] for e in episodes if e.get("firstFillMs", -1) >= 0 and e["official"]]
+    from_start = [e for e in episodes if e["official"] or e.get("drill")]
+    fills = [e["firstFillMs"] for e in from_start if e.get("firstFillMs", -1) >= 0]
+    nitros = [e["firstNitroMs"] for e in from_start if e.get("firstNitroMs", -1) >= 0]
+    start_progress = [e["startProgress"] for e in from_start if e.get("startProgress", -1) >= 0]
+    median = lambda values, scale=1.0: round(statistics.median(values) / scale, 2) if values else None
     return {
         "nitroUptime": ratio(total("nitroTicks"), total("raceTicks")),
         "nitroUptimeAfterFirstFill": ratio(total("nitroTicksAfterFirstFill"), total("ticksAfterFirstFill")),
@@ -148,6 +254,19 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         "cornerDriftStartsPerEpisode": round(total("cornerDriftStarts") / n, 2) if n else None,
         "straightNitroDriftStartsPerEpisode": round(total("straightNitroDriftStarts") / n, 2) if n else None,
         "straightEmptyDriftStartsPerEpisode": round(total("straightEmptyDriftStarts") / n, 2) if n else None,
+        # Drift quality
+        "markWidth": ratio(total("driftWidthSum"), total("driftTicks")),
+        "driftsPerCorner": ratio(total("cornerDriftStarts"), total("cornersPassed")),
+        "driftSec": ratio(total("driftTicks") * 0.032, total("drifts")),
+        "driftRepressesPerEpisode": round(total("driftRepresses") / n, 2) if n else None,
+        "driftEnds": {k: round(total(f"driftEnd{v}") / n, 2) if n else None
+                      for k, v in (("counterSteer", "CounterSteer"), ("counterDrift", "CounterDrift"),
+                                   ("release", "Release"), ("wall", "Wall"))},
+        "cornerSpeedKept": ratio(total("cornerSpeedKeptSum"), total("cornersPassed")),
+        # The start
+        "startBoostRate": ratio(sum(e.get("startBoost", 0) for e in from_start), len(from_start)),
+        "firstNitroSec": median(nitros, 1000),
+        "startProgressM": median(start_progress),
     }
 
 
@@ -173,10 +292,18 @@ class RoundCallback(BaseCallback):
         (run_dir / "replays").mkdir(exist_ok=True)
         self.base_config = env_config(args)
         self.shaping = 1.0
+        self.gate = AnnealGate(args) if args.shaping_anneal and args.anneal_gate else None
+        self.last_fraction = 0.0
 
-    def apply_schedules(self, fraction: float) -> None:
-        """Anneal the shaping rewards and the entropy coefficient by the share of run time used."""
-        scale = shaping_scale(self.args.shaping_anneal, fraction)
+    def apply_schedules(self, fraction: float, result: dict[str, Any] | None = None,
+                        skill: dict[str, Any] | None = None) -> None:
+        """Anneal the shaping rewards (by the skill gate, or by time) and the entropy coefficient."""
+        step = max(0.0, fraction - self.last_fraction)
+        self.last_fraction = fraction
+        if self.gate is not None:
+            scale = self.gate.update(result, skill, fraction, step) if result is not None else self.shaping
+        else:
+            scale = shaping_scale(self.args.shaping_anneal, fraction)
         if scale != self.shaping:
             self.shaping = scale
             changes = {k: self.base_config[k] * scale for k in SHAPING_KEYS}
@@ -221,8 +348,9 @@ class RoundCallback(BaseCallback):
         steps = self.num_timesteps - self.steps_at_round
         sim_speed = steps / max(1e-6, now - self.time_at_round)
 
-        self.apply_schedules((now - self.started) / max(1e-6, self.deadline - self.started))
         result = run_official_race(self.model, self.eval_env, record_trace=True)
+        eval_skill = skill_summary([result]) if "raceTicks" in result else None
+        self.apply_schedules((now - self.started) / max(1e-6, self.deadline - self.started), result, eval_skill)
         trace = result.pop("trace", None)
         finished = result["finished"]
         time_ms = result["finishTimeMs"] if finished else None
@@ -270,8 +398,9 @@ class RoundCallback(BaseCallback):
                 "nitrosPerEpisode": statistics.fmean(e["boostUses"] for e in self.episodes) if self.episodes else None,
                 **skill_summary(self.episodes),
             },
-            "evalSkill": skill_summary([result]) if "raceTicks" in result else None,
+            "evalSkill": eval_skill,
             "shapingScale": round(self.shaping, 3),
+            "annealGate": self.gate.summary() if self.gate else None,
             "entCoef": round(float(self.model.ent_coef), 5),
         }
         self.metrics.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -281,7 +410,8 @@ class RoundCallback(BaseCallback):
         best = f"{self.best_ms / 1000:.2f}s" if self.best_ms else "—"
         print(f"[第 {self.round} 輪] {record['elapsedSec'] / 60:5.1f} 分  {self.num_timesteps:>10,} 步  "
               f"{sim_speed:,.0f} 步/秒  正式計時：{verdict}{'  ★ 新紀錄' if improved else ''}  最佳 {best}  "
-              f"訓練局數 {len(self.episodes)}{skill_line(record['evalSkill'])}", flush=True)
+              f"訓練局數 {len(self.episodes)}{skill_line(record['evalSkill'])}{gate_line(self.gate, self.shaping)}",
+              flush=True)
         self.episodes.clear()
         self.steps_at_round = self.num_timesteps
         self.time_at_round = awake_clock()
@@ -293,7 +423,24 @@ def skill_line(skill: dict[str, Any] | None) -> str:
     pct = lambda v: f"{v * 100:.0f}%" if v is not None else "—"
     return (f"  氮氣覆蓋 {pct(skill['nitroUptime'])}（第一管後 {pct(skill['nitroUptimeAfterFirstFill'])}）"
             f"  彎道甩尾 {pct(skill['cornerDriftRate'])}"
-            f"  直線有氣甩尾 {skill.get('straightNitroDriftStartsPerEpisode', '—')} 次")
+            f"  直線有氣甩尾 {skill.get('straightNitroDriftStartsPerEpisode', '—')} 次"
+            f"  胎痕寬度 {pct(skill.get('markWidth'))}  每彎甩尾 {skill.get('driftsPerCorner', '—')}"
+            f"  起步 12 秒 {skill.get('startProgressM', '—')} m")
+
+
+GATE_TEXT = {"waiting": "技巧未達標，遞減未開始", "annealing": "遞減中", "paused": "技巧退步，遞減暫停",
+             "done": "遞減完成"}
+CHECK_TEXT = {"finished": "完賽", "nitro": "氮氣覆蓋", "corner": "彎道甩尾", "driftsPerCorner": "每彎甩尾",
+              "start": "起步 12 秒", "startBoost": "起步加速"}
+
+
+def gate_line(gate: AnnealGate | None, scale: float) -> str:
+    if gate is None:
+        return ""
+    missing = [CHECK_TEXT[k] for k, ok in gate.checks.items() if not ok]
+    detail = f"（未達：{'、'.join(missing)}）" if missing and gate.state != "done" else ""
+    streak = f"，連續 {gate.streak} 輪達標" if gate.state == "waiting" and gate.streak else ""
+    return f"  技巧獎勵 {scale * 100:.0f}%：{GATE_TEXT[gate.state]}{streak}{detail}"
 
 
 def write_status(run_dir: Path, state: str, **extra: Any) -> None:
@@ -328,7 +475,7 @@ def train(args: argparse.Namespace, name: str, run_dir: Path) -> float | None:
     config = env_config(args)
     print(f"啟動 {args.workers} 個 worker × {args.envs_per_worker} 個環境 …", flush=True)
     vec_env = KartVecEnv(args.track, args.workers, args.envs_per_worker, args.seed, config, args.kart_id)
-    eval_env = KartGymEnv(args.track, seed=args.seed, official=True, config=config, kart_id=args.kart_id)
+    eval_env = KartGymEnv(args.track, seed=args.seed, official=True, config=eval_config(config), kart_id=args.kart_id)
 
     parent: dict[str, Any] | None = None
     best_ms = None

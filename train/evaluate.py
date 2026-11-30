@@ -46,7 +46,9 @@ def main() -> None:
     config_path = args.model.parent / "config.json"
     run_config = json.loads(config_path.read_text()) if config_path.exists() else {}
     track = args.track or run_config.get("track", "village_I04")
-    env = KartGymEnv(track, seed=1, official=True, config=run_config.get("env", {}),
+    # The timed race always runs the whole race: no wall ending, no start drills.
+    config = {**run_config.get("env", {}), "wallEndSpeedLossKmh": 0, "startDrillProbability": 0}
+    env = KartGymEnv(track, seed=1, official=True, config=config,
                      kart_id=run_config.get("kartId", 373 if run_config else None))
     try:
         model = PPO.load(args.model, device="cpu")

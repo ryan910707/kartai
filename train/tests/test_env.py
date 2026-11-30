@@ -116,3 +116,29 @@ def test_shaping_schedule_and_skill_summary():
     assert s["firstFillSec"] == 4.0
     assert s["cornerDriftRate"] == 0.5
     assert s["miniBoostsPerDrift"] == 0.5
+
+
+def test_anneal_gate_waits_for_skills_then_lowers_and_pauses():
+    from train import AnnealGate, parse_args
+    args = parse_args(["--shaping-anneal", "0.5", "0.9", "--gate-rounds", "2"])
+    gate = AnnealGate(args)
+    good = {"finished": True, "startProgress": 600.0}
+    good_skill = {"nitroUptimeAfterFirstFill": 0.96, "cornerDriftRate": 0.95, "driftsPerCorner": 1.5}
+    bad_skill = {**good_skill, "nitroUptimeAfterFirstFill": 0.80}
+    # Skills met early: still waits until START (0.5) of the run time.
+    assert gate.update(good, good_skill, 0.2, 0.1) == 1.0
+    assert gate.update(good, good_skill, 0.3, 0.1) == 1.0 and gate.state == "waiting"
+    # Not met: the streak resets.
+    gate.update(good, bad_skill, 0.5, 0.2)
+    assert gate.streak == 0 and gate.state == "waiting"
+    gate.update(good, good_skill, 0.55, 0.05)
+    gate.update(good, good_skill, 0.6, 0.05)
+    assert gate.state == "annealing"
+    scale = gate.update(good, good_skill, 0.7, 0.1)        # 0.1 of a 0.4 window
+    assert abs(scale - 0.75) < 1e-9
+    # A clear drop pauses: the scale stays.
+    assert gate.update(good, bad_skill, 0.8, 0.1) == scale and gate.state == "paused"
+    scale2 = gate.update(good, good_skill, 0.9, 0.1)
+    assert abs(scale2 - 0.5) < 1e-9 and gate.state == "annealing"
+    # Slower start: 12-second distance far below the best blocks the gate.
+    assert not gate.check({"finished": True, "startProgress": 400.0}, good_skill)["start"]

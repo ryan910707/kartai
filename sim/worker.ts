@@ -45,6 +45,7 @@ interface EpisodeStats {
   boostUses: number;
   driftStarts: number;
   official: boolean;
+  drill: boolean;
 }
 
 let track: TrackBundle | undefined;
@@ -64,7 +65,7 @@ function send(meta: unknown, ...arrays: Array<Float32Array | Uint8Array>): void 
 
 function freshStats(env: KartEnv): EpisodeStats {
   return { return: 0, length: 0, wallHits: 0, miniBoosts: 0, startBoost: false,
-    gaugeFills: 0, boostUses: 0, driftStarts: 0, official: env.isOfficialRun };
+    gaugeFills: 0, boostUses: 0, driftStarts: 0, official: env.isOfficialRun, drill: env.isStartDrill };
 }
 
 function resetEnv(i: number, official?: boolean): Float32Array {
@@ -125,7 +126,7 @@ async function handle(request: any): Promise<void> {
           const end: StepInfo = result.info;
           info.truncated = result.truncated && !result.terminated;
           info.episode = {
-            r: s.return, l: s.length, official: s.official,
+            r: s.return, l: s.length, official: s.official, drill: s.drill,
             endReason: end.endReason, progress: end.progress, lap: end.lap,
             finishTimeMs: end.finishTimeMs ?? null, raceTimeMs: end.raceTimeMs,
             wallHits: s.wallHits, miniBoosts: s.miniBoosts, startBoost: s.startBoost,

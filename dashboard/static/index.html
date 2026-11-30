@@ -150,8 +150,17 @@ dialog pre { max-height: 60vh; overflow: auto; background: var(--bg); padding: 1
         <div class="form">
           <label>從哪個模型接著練<select id="c-init"></select><small>不選就是從零開始</small></label>
           <label>練多久（小時）<input type="number" id="c-hours" value="1" min="0.01" max="24" step="0.25"><small>0.01 到 24</small></label>
-          <label>集氣獎勵<input type="number" id="c-gauge" placeholder="標準 100"><small>集滿一管氣算幾公尺，0 是關閉</small></label>
-          <label>小噴獎勵<input type="number" id="c-mini" placeholder="標準 0"><small>每次小噴算幾公尺，0 是不啟用</small></label>
+          <label>集氣獎勵<input type="number" id="c-gauge" placeholder="標準 30"><small>集滿一管氣算幾公尺，0 是關閉</small></label>
+          <label>小噴獎勵<input type="number" id="c-mini" placeholder="標準 5"><small>每次小噴算幾公尺（只在第一管之前給），0 是不啟用</small></label>
+          <label>撞牆結束<input type="number" id="c-wallend" placeholder="標準 15"><small>訓練局撞牆一步掉速 ≥ 幾 km/h 就結束；0 關閉。正式計時永遠跑完</small></label>
+          <label>噴射中放 ↑ 扣分<input type="number" id="c-ncancel" placeholder="標準 5" step="0.5"><small>放開 ↑ 取消噴射，每次扣幾公尺</small></label>
+          <label>甩尾成本<input type="number" id="c-dstart" placeholder="標準 0.5" step="0.1"><small>每開始一次甩尾扣幾公尺</small></label>
+          <label>甩尾中重按扣分<input type="number" id="c-drepress" placeholder="標準 1" step="0.5"><small>已在甩尾時又按甩尾鍵，每次扣幾公尺</small></label>
+          <label>胎痕寬度獎勵<input type="number" id="c-dwidth" placeholder="標準 2" step="0.5"><small>彎道內甩尾每秒加幾公尺 × 胎痕寬度</small></label>
+          <label>起步訓練場比例<input type="number" id="c-drill" placeholder="標準 0.2" step="0.05" min="0" max="1"><small>訓練局裡從起點跑到 GO 後 12 秒就結束的比例</small></label>
+          <label>起步加速獎勵<input type="number" id="c-sboost" placeholder="標準 30"><small>按出起步加速加幾公尺</small></label>
+          <label>第一管獎勵<input type="number" id="c-fgauge" placeholder="標準 20"><small>第一管集滿加幾公尺，越早越多，GO 後 12 秒為 0</small></label>
+          <label>第一次噴氮獎勵<input type="number" id="c-fnitro" placeholder="標準 10"><small>第一次噴出氮氣加幾公尺</small></label>
           <label>氮氣覆蓋獎勵<input type="number" id="c-nitro" placeholder="標準 2"><small>噴射中每秒加幾公尺（R1），0 是關閉</small></label>
           <label>彎道甩尾獎勵<input type="number" id="c-corner" placeholder="標準 5"><small>每個彎第一次甩尾加幾公尺（R5），0 是關閉</small></label>
           <label>即時集氣<select id="c-live"><option value="">開（標準）</option><option value="0">關</option></select><small>集氣獎勵連甩尾中、還沒結算的集氣一起算（R2）</small></label>
@@ -296,13 +305,22 @@ function renderRuns() {
     const env = r.env || {};
     const be = r.bestEval, le = r.lastEval;
     const pct = (a, b) => b > 0 ? `${Math.round(a / b * 100)}%` : "—";
-    const skillLine = e => e.raceTicks != null ? `<br>氮氣覆蓋 ${pct(e.nitroTicks, e.raceTicks)}（第一管後 ${pct(e.nitroTicksAfterFirstFill, e.ticksAfterFirstFill)}） · 彎道甩尾 ${e.cornersDrifted}/${e.cornersPassed} · 直線有氣甩尾 ${e.straightNitroDriftStarts ?? "—"} · 斷位 ${e.straightEmptyDriftStarts ?? "—"}` : "";
+    const skillLine = e => e.raceTicks != null ? `<br>氮氣覆蓋 ${pct(e.nitroTicks, e.raceTicks)}（第一管後 ${pct(e.nitroTicksAfterFirstFill, e.ticksAfterFirstFill)}） · 彎道甩尾 ${e.cornersDrifted}/${e.cornersPassed} · 直線有氣甩尾 ${e.straightNitroDriftStarts ?? "—"} · 斷位 ${e.straightEmptyDriftStarts ?? "—"}${driftLine(e)}` : "";
+    const driftLine = e => e.driftTicks != null ? `<br>胎痕寬度 ${pct(e.driftWidthSum, e.driftTicks)} · 每彎甩尾 ${e.cornersPassed ? (e.cornerDriftStarts / e.cornersPassed).toFixed(1) : "—"} · 甩尾中重按 ${e.driftRepresses} · 收尾 最佳化 ${e.driftEndCounterSteer}／反胎 ${e.driftEndCounterDrift}／放開 ${e.driftEndRelease}／撞牆 ${e.driftEndWall} · 起步 12 秒 ${e.startProgress >= 0 ? e.startProgress.toFixed(0) + " m" : "—"} · 第一次噴氮 ${e.firstNitroMs >= 0 ? (e.firstNitroMs / 1000).toFixed(1) + " s" : "—"}` : "";
     const evalLine = e => e ? `起步加速 ${e.startBoost ? "✓" : "✗"} · 甩尾 ${e.driftStarts ?? "—"} · 小噴 ${e.miniBoosts ?? 0} · 集滿 ${e.gaugeFills ?? "—"} · 氮氣 ${e.boostUses ?? "—"} · 撞牆 ${e.wallHits ?? "—"}${skillLine(e)}` : "";
     const active = ["running", "starting"].includes(r.state);
+    const GATE = { waiting: "技巧未達標，遞減未開始", annealing: "遞減中", paused: "技巧退步，遞減暫停", done: "遞減完成" };
+    const CHECK = { finished: "完賽", nitro: "氮氣覆蓋 95%", corner: "彎道甩尾 90%", driftsPerCorner: "每彎甩尾 ≤ 2", start: "起步 12 秒", startBoost: "起步加速" };
+    function gateLine(r) {
+      const g = r.annealGate;
+      if (!g) return r.shapingScale != null && r.shapingScale < 1 ? `<div class="sub">技巧獎勵 ${Math.round(r.shapingScale * 100)}%</div>` : "";
+      const checks = Object.entries(g.checks || {}).map(([k, ok]) => `${ok ? "✓" : "✗"}${CHECK[k] || k}`).join(" ");
+      return `<div class="sub">技巧獎勵 ${Math.round((r.shapingScale ?? 1) * 100)}%：${GATE[g.state] || g.state}${g.state === "waiting" && g.streak ? `（連續 ${g.streak} 輪）` : ""}<br>${checks}</div>`;
+    }
     return `<tr>
       <td><b>${esc(r.name)}</b><div class="sub">${esc(r.track)} · ${esc(r.kartName || state.defaultKart.name)}</div></td>
       <td><span class="badge ${r.state}">${STATE_TEXT[r.state] || r.state}</span>${r.error ? `<div class="sub" style="color:var(--bad)">${esc(r.error).slice(0, 120)}</div>` : ""}
-        ${r.simSpeedX ? `<div class="sub">${r.simSpeedX}× 模擬速度</div>` : ""}</td>
+        ${r.simSpeedX ? `<div class="sub">${r.simSpeedX}× 模擬速度</div>` : ""}${gateLine(r)}</td>
       <td>${r.parent ? `從 ${esc(String(r.parent).split("/").slice(-2, -1)[0] || r.parent)} 接著練` : "從零開始"}
         <div class="sub">集氣獎勵 ${env.gaugeReward ?? 0}${env.gaugeRewardLive ? "（即時）" : ""} · 小噴獎勵 ${env.miniBoostReward ?? 0}${env.nitroReward ? ` · 氮氣 ${env.nitroReward}` : ""}${env.cornerDriftReward ? ` · 彎道甩尾 ${env.cornerDriftReward}` : ""}${env.wallPenalty != null ? ` · 撞牆 ${env.wallPenalty}` : ""}</div></td>
       <td class="num">${(r.elapsedSec / 3600).toFixed(2)} / ${r.hours ?? "—"} h<div class="bar"><i style="width:${(progress * 100).toFixed(1)}%"></i></div>
@@ -368,7 +386,10 @@ $("c-go").onclick = () => submit({ track: selected, mode: "custom", hours: Numbe
   lr: numberOrNull("c-lr"), officialStart: numberOrNull("c-official"), seed: numberOrNull("c-seed"), workers: numberOrNull("c-workers"), note: $("c-note").value.trim(),
   nitroReward: numberOrNull("c-nitro"), cornerDriftReward: numberOrNull("c-corner"), gaugeLive: $("c-live").value === "0" ? false : null, gaugeContext: $("c-ctx").value === "0" ? false : null, straightDriftPenalty: numberOrNull("c-sdp"),
   shapingAnneal: $("c-anneal").value.trim() ? $("c-anneal").value.trim().split(/[\s,]+/).map(Number) : null,
-  cornerStart: numberOrNull("c-cstart"), practiceNitros: numberOrNull("c-pnitro"), practiceSpeed: numberOrNull("c-pspeed"), entFinal: numberOrNull("c-entf") });
+  cornerStart: numberOrNull("c-cstart"), practiceNitros: numberOrNull("c-pnitro"), practiceSpeed: numberOrNull("c-pspeed"), entFinal: numberOrNull("c-entf"),
+  wallEnd: numberOrNull("c-wallend"), nitroCancelPenalty: numberOrNull("c-ncancel"), driftStartCost: numberOrNull("c-dstart"),
+  driftRepressCost: numberOrNull("c-drepress"), driftWidthReward: numberOrNull("c-dwidth"), startDrill: numberOrNull("c-drill"),
+  startBoostReward: numberOrNull("c-sboost"), firstGaugeReward: numberOrNull("c-fgauge"), firstNitroReward: numberOrNull("c-fnitro") });
 $("search").oninput = renderTracks;
 $("filters").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filter = b.dataset.f; [...$("filters").children].forEach(c => c.classList.toggle("on", c === b)); renderTracks(); };
 $("run-tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (!b) return; runTab = b.dataset.t; [...$("run-tabs").children].forEach(c => c.classList.toggle("on", c === b)); renderRuns(); };

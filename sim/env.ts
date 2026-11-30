@@ -57,6 +57,27 @@ export interface EnvConfig {
   cornerDriftReward: number;
   /** The engine-grade-9 charger (充能器). Off: not trained for now. */
   charger: boolean;
+  /** Pay miniBoostReward only before the first gauge fill (小噴 matters only then). */
+  miniBoostFirstGaugeOnly: boolean;
+  /** End the episode on a wall hit that costs at least this much speed in one step (km/h; 0 = off). Training only. */
+  wallEndSpeedLossKmh: number;
+  /** Metres deducted each time releasing ↑ cancels a running nitro (0 = off). */
+  nitroCancelPenalty: number;
+  /** Metres deducted per drift started (0 = off). */
+  driftStartCost: number;
+  /** Metres deducted per drift-key press while already drifting (0 = off). */
+  driftRepressCost: number;
+  /** Metres per second while drifting in a corner, × cos(slip angle) = the tire-mark gap (0 = off). */
+  driftWidthReward: number;
+  /** Probability that a reset is a start drill: the official start, ending startDrillSeconds after GO. */
+  startDrillProbability: number;
+  startDrillSeconds: number;
+  /** Official-start runs (races and drills): metres for a start boost (起步加速). */
+  startBoostReward: number;
+  /** …for the first gauge fill, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
+  firstGaugeReward: number;
+  /** …for firing the first nitro. */
+  firstNitroReward: number;
   /** Practice starts: probability of starting `cornerLeadMeters` before a corner instead of anywhere. */
   cornerStartProbability: number;
   cornerLeadMeters: number;
@@ -89,6 +110,17 @@ export const DEFAULT_ENV: EnvConfig = {
   straightDriftPenalty: 0,
   cornerDriftReward: 0,
   charger: false,
+  miniBoostFirstGaugeOnly: false,
+  wallEndSpeedLossKmh: 0,
+  nitroCancelPenalty: 0,
+  driftStartCost: 0,
+  driftRepressCost: 0,
+  driftWidthReward: 0,
+  startDrillProbability: 0,
+  startDrillSeconds: 12,
+  startBoostReward: 0,
+  firstGaugeReward: 0,
+  firstNitroReward: 0,
   cornerStartProbability: 0,
   cornerLeadMeters: 60,
   practiceNitros: 0,
@@ -120,6 +152,12 @@ export const OBS_SIZE = 3 + LOOKAHEAD_M.length * 3 + RAY_ANGLES_DEG.length + 2 +
 export const isNitroState = (state: number) => state === 3 || state === 4 || state === 10;
 /** A corner counts as drifted when a drift happens from this far before it until its end. */
 const CORNER_LEAD_IN_M = 10;
+/** firstGaugeReward falls to 0 for a first gauge this many seconds after GO. */
+export const FIRST_GAUGE_HORIZON_S = 12;
+/** Wall hits in the first second after GO never end an episode. */
+const WALL_END_GRACE_MS = 1000;
+/** A drift released and re-pressed with the opposite arrow within this long is a counter-drift (反胎). */
+const COUNTER_DRIFT_WINDOW_MS = 320;
 
 /** Countdown and start-boost window: see replay-core.ts. GO is at 7000 ms in a .ksv. */
 export { COUNTDOWN_MS, START_BOOST_WINDOW_MS } from "../../KartSim/client/src/kartai/replay-core.ts";
@@ -130,7 +168,7 @@ export { COUNTDOWN_MS, START_BOOST_WINDOW_MS } from "../../KartSim/client/src/ka
  */
 export const AGENT_COUNTDOWN_MS = 1504;
 
-export type EndReason = "finished" | "stuck" | "wrong-way" | "fell" | "auto-reset" | "time-limit";
+export type EndReason = "finished" | "stuck" | "wrong-way" | "fell" | "auto-reset" | "time-limit" | "wall" | "drill-end";
 
 export interface StepInfo {
   tick: number;
@@ -215,12 +253,32 @@ export interface SkillStats {
   cornerDriftStarts: number;
   straightNitroDriftStarts: number;
   straightEmptyDriftStarts: number;
+  /** Drifts (activeDrift spans), their total length, and the tire-mark gap (Σ cos slip angle over drifting ticks). */
+  drifts: number;
+  driftTicks: number;
+  driftWidthSum: number;
+  /** Drift-key presses while already drifting. */
+  driftRepresses: number;
+  /** How drifts ended: counter-steer (最佳化), counter-drift (反胎), released, wall. */
+  driftEndCounterSteer: number;
+  driftEndCounterDrift: number;
+  driftEndRelease: number;
+  driftEndWall: number;
+  /** Corner exit speed ÷ entry speed, summed over corners passed. */
+  cornerSpeedKeptSum: number;
+  /** Official start: a start boost (0/1), race time of the first nitro (-1), progress at startDrillSeconds (-1). */
+  startBoost: number;
+  firstNitroMs: number;
+  startProgress: number;
 }
 
 const freshSkill = (): SkillStats => ({
   raceTicks: 0, nitroTicks: 0, ticksAfterFirstFill: 0, nitroTicksAfterFirstFill: 0, firstFillMs: -1,
   wastedFills: 0, cornersPassed: 0, cornersDrifted: 0, boostPresses: 0, rejectedBoostPresses: 0,
   nitroCancels: 0, cornerDriftStarts: 0, straightNitroDriftStarts: 0, straightEmptyDriftStarts: 0,
+  drifts: 0, driftTicks: 0, driftWidthSum: 0, driftRepresses: 0, driftEndCounterSteer: 0,
+  driftEndCounterDrift: 0, driftEndRelease: 0, driftEndWall: 0, cornerSpeedKeptSum: 0,
+  startBoost: 0, firstNitroMs: -1, startProgress: -1,
 });
 
 /** Where the kart is, for gauge rewards: in a corner, or on a straight with or without a nitro in stock. */
@@ -300,6 +358,15 @@ export class KartEnv {
   /** pendingGauge after the previous step (drift charge not yet committed). */
   private lastPending = 0;
   private nitroInStockBefore = false;
+  /** This episode is a start drill (see EnvConfig.startDrillProbability). */
+  private drill = false;
+  /** Drift tracking: direction of the drift in progress (steer 1 left / 2 right), and a release waiting to be classed. */
+  private driftSteer = 0;
+  private pendingRelease: { atMs: number; steer: number } | undefined;
+  private cornerEntrySpeed = 0;
+  /** Per-step results the reward needs (set in advance()). */
+  private stepNitroCancels = 0;
+  private stepRepresses = 0;
 
   constructor(readonly track: TrackBundle, config: Partial<EnvConfig> = {}) {
     this.config = { ...DEFAULT_ENV, ...config };
@@ -331,15 +398,22 @@ export class KartEnv {
   }
 
   get world(): any { return this.track.world; }
-  get isOfficialRun(): boolean { return this.official; }
+  /** A full race from the start line (start drills start there too but are not races). */
+  get isOfficialRun(): boolean { return this.official && !this.drill; }
+  get isStartDrill(): boolean { return this.drill; }
   /** Milliseconds until GO (≤ 0 once the race has started; always ≤ 0 for practice runs). */
   get msToGo(): number { return this.stepper.msToGo; }
   /** Time since GO. */
   get raceTimeMs(): number { return -this.msToGo; }
 
-  /** Start a new episode. `official` forces the start line (true) or a mid-track start (false). */
-  reset(options: { official?: boolean; recordTrace?: boolean } = {}): Float32Array {
-    this.official = options.official ?? this.random() < this.config.officialStartProbability;
+  /**
+   * Start a new episode. `official` forces the start line (true) or a mid-track
+   * start (false); `drill` forces a start drill. Otherwise drawn from the config.
+   */
+  reset(options: { official?: boolean; drill?: boolean; recordTrace?: boolean } = {}): Float32Array {
+    this.drill = options.drill ?? (options.official === undefined && this.config.startDrillProbability > 0 &&
+      this.random() < this.config.startDrillProbability);
+    this.official = this.drill || (options.official ?? this.random() < this.config.officialStartProbability);
     this.trace = options.recordTrace ? [] : undefined;
     this.input.clear();
     this.kart.cancelControls();
@@ -366,6 +440,9 @@ export class KartEnv {
     this.driftMs = 0;
     this.cornerIndex = -1;
     this.cornerDrifted = false;
+    this.driftSteer = 0;
+    this.pendingRelease = undefined;
+    this.cornerEntrySpeed = 0;
     this.skill = freshSkill();
     this.recordTrace();
     // The early countdown: no input matters, so it runs here with no keys held.
@@ -379,6 +456,10 @@ export class KartEnv {
     const nitroBefore = isNitroState(runtime.physicsState);
     const stockBefore = runtime.speedSlots[0] === 6;
     const lastAction = this.lastAction;
+    const driftingBefore = this.kart.state.drifting === true;
+    const activeBefore = runtime.activeDrift === true;
+    this.stepNitroCancels = 0;
+    this.stepRepresses = 0;
     const result = this.stepper.step(action, () => {
       if (!this.released) return;
       if (action.boost === 1 && lastAction.boost !== 1) {
@@ -386,9 +467,13 @@ export class KartEnv {
         if (stockBefore && this.input.boostUses === 0) this.skill.rejectedBoostPresses += 1;
       }
       if (nitroBefore && action.throttle !== 1 && lastAction.throttle === 1 &&
-        !isNitroState(runtime.physicsState)) this.skill.nitroCancels += 1;
+        !isNitroState(runtime.physicsState)) {
+        this.skill.nitroCancels += 1;
+        this.stepNitroCancels = 1;
+      }
     });
     this.lastAction = action;
+    if (this.released) this.trackDrift(action, lastAction, driftingBefore, activeBefore, result.wallHit);
     this.gaugeFills = result.gaugeFills;
     this.wastedFill = result.wastedFill;
     this.animationSlot = this.stepper.animationSlot;
@@ -410,6 +495,9 @@ export class KartEnv {
 
   step(action: KartAction): StepResult {
     const cfg = this.config;
+    const speedBefore = this.kart.displaySpeedKmh();
+    const hadFirstFill = this.skill.firstFillMs >= 0;
+    const hadFirstNitro = this.skill.firstNitroMs >= 0;
     const stepResult = this.advance(action);
     const route = stepResult.route;
 
@@ -435,9 +523,22 @@ export class KartEnv {
     this.lastPending = runtime.pendingGauge;
     if (this.input.driftStarts > 0 && context === "straight-nitro") reward -= cfg.straightDriftPenalty;
     const miniBoosts = this.input.miniBoosts;
-    reward += cfg.miniBoostReward * miniBoosts;
+    if (!(cfg.miniBoostFirstGaugeOnly && hadFirstFill)) reward += cfg.miniBoostReward * miniBoosts;
     if (inNitro) reward += cfg.nitroReward * cfg.tickMs / 1000;
     reward += cfg.cornerDriftReward * this.trackSkill(route, inNitro, context);
+    // Drift quality: each drift costs a little, re-pressing mid-drift more; a wide mark in a corner pays.
+    reward -= cfg.driftStartCost * this.input.driftStarts;
+    reward -= cfg.driftRepressCost * this.stepRepresses;
+    if (cfg.driftWidthReward > 0 && this.released && runtime.activeDrift && context === "corner")
+      reward += cfg.driftWidthReward * this.markWidth() * cfg.tickMs / 1000;
+    reward -= cfg.nitroCancelPenalty * this.stepNitroCancels;
+    // The start (races and start drills from the start line).
+    if (this.official) {
+      reward += cfg.startBoostReward * this.input.startBoosts;
+      if (!hadFirstFill && this.skill.firstFillMs >= 0)
+        reward += cfg.firstGaugeReward * Math.max(0, 1 - this.skill.firstFillMs / 1000 / FIRST_GAUGE_HORIZON_S);
+      if (!hadFirstNitro && this.skill.firstNitroMs >= 0) reward += cfg.firstNitroReward;
+    }
     this.progress = progress;
     this.bestProgress = Math.max(this.bestProgress, progress);
 
@@ -460,6 +561,10 @@ export class KartEnv {
       terminated = true;
       info.endReason = "finished";
       info.finishTimeMs = this.stepper.finishClockMs - COUNTDOWN_MS;
+    } else if (cfg.wallEndSpeedLossKmh > 0 && wallHit && raceTimeMs > WALL_END_GRACE_MS &&
+      speedBefore - this.kart.displaySpeedKmh() >= cfg.wallEndSpeedLossKmh) {
+      terminated = true;
+      info.endReason = "wall";
     } else if (this.kart.body.position.y < -5) {
       terminated = true;
       info.endReason = "fell";
@@ -473,12 +578,74 @@ export class KartEnv {
       progress - this.progressHistory[this.progressHistory.length - 1 - stuckTicks]! < cfg.stuckMeters) {
       terminated = true;
       info.endReason = "stuck";
+    } else if (this.drill && raceTimeMs >= 1000 * cfg.startDrillSeconds) {
+      truncated = true;
+      info.endReason = "drill-end";
     } else if (raceTimeMs >= 1000 * (this.official ? cfg.raceTimeLimit : cfg.practiceTimeLimit)) {
       truncated = true;
       info.endReason = "time-limit";
     }
-    if (terminated || truncated) info.skill = { ...this.skill };
+    if (terminated || truncated) info.skill = this.finalSkill();
     return { observation: this.observe(), reward, terminated, truncated, info };
+  }
+
+  /**
+   * Drift quality counters for one step after GO: drift spans, the tire-mark
+   * gap (cos slip angle), drift-key re-presses, and how each drift ended.
+   *   counter-steer (最佳化): drift key still held, arrow switched to the other side
+   *   counter-drift (反胎): drift key released, then pressed again with the other
+   *     arrow within COUNTER_DRIFT_WINDOW_MS
+   *   release: drift key or arrow released (or the physics ended it)
+   *   wall: the drift ended in a step with a wall hit
+   */
+  private trackDrift(action: KartAction, last: KartAction, driftingBefore: boolean, activeBefore: boolean,
+    wallHit: boolean): void {
+    const s = this.skill;
+    const runtime = this.kart.runtime;
+    const clock = this.clockMs;
+    const opposite = (a: number, b: number) => (a === 1 && b === 2) || (a === 2 && b === 1);
+    if (this.pendingRelease && clock - this.pendingRelease.atMs > COUNTER_DRIFT_WINDOW_MS) {
+      s.driftEndRelease += 1;
+      this.pendingRelease = undefined;
+    }
+    const pressed = action.drift === 1 && last.drift !== 1;
+    if (pressed) {
+      if (this.pendingRelease && opposite(this.pendingRelease.steer, action.steer)) {
+        s.driftEndCounterDrift += 1;
+        this.pendingRelease = undefined;
+      } else if (driftingBefore) {
+        s.driftRepresses += 1;
+        this.stepRepresses = 1;
+      }
+    }
+    const active = runtime.activeDrift === true;
+    if (!activeBefore && active) {
+      s.drifts += 1;
+      this.driftSteer = action.steer;
+    } else if (activeBefore && !active) {
+      if (wallHit) s.driftEndWall += 1;
+      else if (action.drift === 1 && last.drift === 1 && opposite(this.driftSteer, action.steer)) s.driftEndCounterSteer += 1;
+      else if (action.drift !== 1 && last.drift === 1) this.pendingRelease = { atMs: clock, steer: this.driftSteer };
+      else s.driftEndRelease += 1;
+    }
+    if (active) {
+      s.driftTicks += 1;
+      s.driftWidthSum += this.markWidth();
+    }
+  }
+
+  /** The tire-mark gap of the current motion: cos(slip angle), 1 = widest (no slip). */
+  private markWidth(): number {
+    const f = this.kart.runtime.localForwardSpeed, l = this.kart.runtime.localRightSpeed;
+    const v = Math.hypot(f, l);
+    return v > 1 ? Math.abs(f) / v : 1;
+  }
+
+  /** Skill counters with any drift release still waiting to be classed counted as a release. */
+  private finalSkill(): SkillStats {
+    const s = { ...this.skill };
+    if (this.pendingRelease) s.driftEndRelease += 1;
+    return s;
   }
 
   /**
@@ -496,8 +663,10 @@ export class KartEnv {
    * time the kart drifts in a corner (for cornerDriftReward), else 0.
    */
   private trackSkill(route: any, inNitro: boolean, context: DriveContext): number {
-    if (this.msToGo > 0) return 0;
     const s = this.skill;
+    // A start boost can come up to 100 ms before GO.
+    if (this.official && this.input.startBoosts > 0) s.startBoost = 1;
+    if (this.msToGo > 0) return 0;
     if (this.input.driftStarts > 0) {
       if (context === "corner") s.cornerDriftStarts += 1;
       else if (context === "straight-nitro") s.straightNitroDriftStarts += 1;
@@ -505,6 +674,11 @@ export class KartEnv {
     }
     s.raceTicks += 1;
     if (inNitro) s.nitroTicks += 1;
+    if (this.official) {
+      if (s.firstNitroMs < 0 && this.input.boostUses > 0) s.firstNitroMs = this.raceTimeMs;
+      if (s.startProgress < 0 && this.raceTimeMs >= 1000 * this.config.startDrillSeconds)
+        s.startProgress = route.distance - this.startDistance;
+    }
     if (this.gaugeFills > 0 && s.firstFillMs < 0) s.firstFillMs = this.raceTimeMs;
     if (s.firstFillMs >= 0) {
       s.ticksAfterFirstFill += 1;
@@ -514,10 +688,13 @@ export class KartEnv {
 
     const index = cornerAt(this.corners, lapDistance(this.corners, route), CORNER_LEAD_IN_M);
     if (index !== this.cornerIndex) {
+      const speed = this.kart.displaySpeedKmh();
       if (this.cornerIndex >= 0) {
         s.cornersPassed += 1;
         if (this.cornerDrifted) s.cornersDrifted += 1;
+        s.cornerSpeedKeptSum += this.cornerEntrySpeed > 1 ? speed / this.cornerEntrySpeed : 1;
       }
+      if (index >= 0) this.cornerEntrySpeed = speed;
       this.cornerIndex = index;
       this.cornerDrifted = false;
     }

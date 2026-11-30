@@ -50,18 +50,24 @@ poetry run python train/train.py --name canal-s2 --hours 3 --init-from runs/cana
 poetry run python train/evaluate.py runs/canal-s1/best.zip --ksv best.ksv
 ```
 
-技巧學習的參數（說明見 `DECISIONS.md` 第 24–33 條）。**集氣獎勵 100、即時集氣、氮氣獎勵 2、彎道甩尾獎勵 5 預設開著**，其他預設關閉：
+技巧學習的參數（說明見 `DECISIONS.md` 第 24–33 條）。**集氣獎勵 30、即時集氣、氮氣獎勵 2、彎道甩尾獎勵 5 和下表標「預設」的都開著**，其他預設關閉：
 
 | 參數 | 作用 |
 |---|---|
 | `--nitro-reward 2` | 噴射中每秒加 2 公尺（預設；0 關閉） |
-| `--gauge-reward 100` + `--gauge-live` | 集滿一管 100 公尺，甩尾當下就給（預設；`--no-gauge-live` 改回結算才給） |
+| `--gauge-reward 30` + `--gauge-live` | 集滿一管 30 公尺，甩尾當下就給（預設；`--no-gauge-live` 改回結算才給） |
 | `--corner-drift-reward 5` | 每個彎第一次甩尾加 5 公尺（預設；0 關閉） |
-| `--shaping-anneal 0.5 0.9` | 技巧獎勵在訓練時間 50%–90% 之間降到 0 |
+| `--shaping-anneal 0.5 0.9` | 技巧獎勵最早從訓練時間 50% 開始降，花 40% 的時間降到 0；預設要先通過技巧門檻（連續 5 輪：完賽、第一管後氮氣覆蓋 ≥ 95%、彎道甩尾 ≥ 90%、每彎甩尾 ≤ 2、起步 12 秒不退步），退步會暫停。`--no-anneal-gate` 改回純看時間 |
 | `--corner-start 0.5` | 中途起步裡一半從彎前 60 m 起步 |
 | `--practice-nitros 2` / `--practice-speed 120` | 中途起步時手上有 2 格氮氣、起步車速 120 km/h |
 | `--ent 0.03 --ent-final 0.01` | 探索力度從 0.03 降到 0.01 |
 | `--charger` | 打開充能器（預設關閉） |
+| `--wall-end 15` | 訓練局撞牆一步掉速 ≥ 15 km/h 就結束（預設；0 關閉，正式計時永遠跑完） |
+| `--nitro-cancel-penalty 5` | 噴射中放開 ↑ 每次扣 5 m（預設） |
+| `--drift-start-cost 0.5` / `--drift-repress-cost 1` | 每次開始甩尾扣 0.5 m、甩尾中重按甩尾鍵扣 1 m（預設） |
+| `--drift-width-reward 2` | 彎道內甩尾每秒加 2 × 胎痕寬度（預設） |
+| `--start-drill 0.2` | 20% 的訓練局是起步訓練場：從起點跑到 GO 後 12 秒（預設） |
+| `--start-boost-reward 30` / `--first-gauge-reward 20` / `--first-nitro-reward 10` | 起步加速、第一管（越早越多）、第一次噴氮的獎勵（預設） |
 
 `npm run corners` 會印出自動標出的彎道，並用規則型司機檢查左右方向。
 

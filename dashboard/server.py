@@ -190,6 +190,8 @@ def run_summary(run_dir: Path) -> dict[str, Any] | None:
         "evalFinishRate10": (sum(1 for r in rows[-10:] if r["eval"].get("finishTimeMs")) / min(10, len(rows)))
         if rows else None,
         "lastEval": last["eval"] if last else None,
+        "shapingScale": last.get("shapingScale") if last else None,
+        "annealGate": last.get("annealGate") if last else None,
         "bestEval": best_row["eval"] if best_row else None,
         "trainFinishRate": (last["train"].get("officialFinishRate") if last else None),
         "env": config.get("env"),
@@ -256,6 +258,16 @@ class JobRequest(BaseModel):
     practiceNitros: int | None = None
     practiceSpeed: float | None = None
     shapingAnneal: list[float] | None = None     # [start, end] as shares of the run time
+    # Training optimisation (2026-11-30); None = train.py default
+    wallEnd: float | None = None
+    nitroCancelPenalty: float | None = None
+    driftStartCost: float | None = None
+    driftRepressCost: float | None = None
+    driftWidthReward: float | None = None
+    startDrill: float | None = None
+    startBoostReward: float | None = None
+    firstGaugeReward: float | None = None
+    firstNitroReward: float | None = None
     entFinal: float | None = None
     seed: int | None = None
     workers: int | None = None
@@ -263,10 +275,12 @@ class JobRequest(BaseModel):
 
 
 STEP_DEFAULTS = {
-    # Reference recipe: step 1 learns the course with a gauge reward of 100,
-    # step 2 continues from the best model with the gauge reward off.
-    "scratch": {"gaugeReward": 100.0},
-    "continue": {"gaugeReward": 0.0},
+    # Step 1 uses train.py's defaults. Step 2 (continue from the best model)
+    # keeps them and lowers every skill reward smoothly to 0 between 50% and
+    # 90% of its time, so it ends on lap time alone (the user's choice,
+    # 2026-11-30; it used to switch the gauge reward off at once).
+    "scratch": {},
+    "continue": {"shapingAnneal": [0.5, 0.9]},
     "custom": {},
 }
 
@@ -281,6 +295,11 @@ def job_command(job: dict[str, Any]) -> list[str]:
              "cornerStart": "--corner-start", "practiceNitros": "--practice-nitros",
              "practiceSpeed": "--practice-speed", "entFinal": "--ent-final",
              "straightDriftPenalty": "--straight-drift-penalty",
+             "wallEnd": "--wall-end", "nitroCancelPenalty": "--nitro-cancel-penalty",
+             "driftStartCost": "--drift-start-cost", "driftRepressCost": "--drift-repress-cost",
+             "driftWidthReward": "--drift-width-reward", "startDrill": "--start-drill",
+             "startBoostReward": "--start-boost-reward", "firstGaugeReward": "--first-gauge-reward",
+             "firstNitroReward": "--first-nitro-reward",
              "seed": "--seed", "workers": "--workers"}
     for key, flag in flags.items():
         if job.get(key) is not None:
