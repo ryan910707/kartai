@@ -157,11 +157,10 @@ dialog pre { max-height: 60vh; overflow: auto; background: var(--bg); padding: 1
           <label>甩尾成本<input type="number" id="c-dstart" placeholder="標準 0.2" step="0.1"><small>每開始一次甩尾扣幾公尺</small></label>
           <label>甩尾中重按扣分<input type="number" id="c-drepress" placeholder="標準 1" step="0.5"><small>已在甩尾時又按甩尾鍵，每次扣幾公尺</small></label>
           <label>胎痕寬度獎勵<input type="number" id="c-dwidth" placeholder="標準 5" step="0.5"><small>彎道內甩尾每秒加幾公尺 × 胎痕寬度</small></label>
-          <label>倒數提早按 ↑ 扣分<input type="number" id="c-cdthrottle" placeholder="標準 0.2" step="0.05"><small>起步加速窗口之前按住 ↑ 每步扣幾公尺</small></label>
           <label>起步訓練場比例<input type="number" id="c-drill" placeholder="標準 0.2" step="0.05" min="0" max="1"><small>訓練局裡從起點跑到 GO 後 12 秒就結束的比例</small></label>
-          <label>起步加速獎勵<input type="number" id="c-sboost" placeholder="標準 30"><small>按出起步加速加幾公尺</small></label>
           <label>第一管獎勵<input type="number" id="c-fgauge" placeholder="標準 20"><small>第一管集滿加幾公尺，越早越多，GO 後 12 秒為 0</small></label>
-          <label>第一次噴氮獎勵<input type="number" id="c-fnitro" placeholder="標準 10"><small>第一次噴出氮氣加幾公尺</small></label>
+          <label>第一次噴氮獎勵<input type="number" id="c-fnitro" placeholder="標準 20"><small>第一次噴出氮氣加幾公尺，越早越多，GO 後 12 秒為 0</small></label>
+          <label>彎前幾公尺算彎道<input type="number" id="c-leadin" placeholder="標準 50"><small>彎道甩尾率、彎道獎勵、直線規則用</small></label>
           <label>氮氣覆蓋獎勵<input type="number" id="c-nitro" placeholder="標準 2"><small>噴射中每秒加幾公尺（R1），0 是關閉</small></label>
           <label>彎道甩尾獎勵<input type="number" id="c-corner" placeholder="標準 5"><small>每個彎第一次甩尾加幾公尺（R5），0 是關閉</small></label>
           <label>即時集氣<select id="c-live"><option value="">開（標準）</option><option value="0">關</option></select><small>集氣獎勵連甩尾中、還沒結算的集氣一起算（R2）</small></label>
@@ -390,8 +389,8 @@ $("c-go").onclick = () => submit({ track: selected, mode: "custom", hours: Numbe
   cornerStart: numberOrNull("c-cstart"), practiceNitros: numberOrNull("c-pnitro"), practiceSpeed: numberOrNull("c-pspeed"), entFinal: numberOrNull("c-entf"),
   wallEnd: numberOrNull("c-wallend"), nitroCancelPenalty: numberOrNull("c-ncancel"), driftStartCost: numberOrNull("c-dstart"),
   driftRepressCost: numberOrNull("c-drepress"), driftWidthReward: numberOrNull("c-dwidth"), startDrill: numberOrNull("c-drill"),
-  startBoostReward: numberOrNull("c-sboost"), firstGaugeReward: numberOrNull("c-fgauge"), firstNitroReward: numberOrNull("c-fnitro"),
-  countdownThrottlePenalty: numberOrNull("c-cdthrottle") });
+  firstGaugeReward: numberOrNull("c-fgauge"), firstNitroReward: numberOrNull("c-fnitro"),
+  cornerLeadIn: numberOrNull("c-leadin") });
 $("search").oninput = renderTracks;
 $("filters").onclick = e => { const b = e.target.closest("[data-f]"); if (!b) return; filter = b.dataset.f; [...$("filters").children].forEach(c => c.classList.toggle("on", c === b)); renderTracks(); };
 $("run-tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (!b) return; runTab = b.dataset.t; [...$("run-tabs").children].forEach(c => c.classList.toggle("on", c === b)); renderRuns(); };

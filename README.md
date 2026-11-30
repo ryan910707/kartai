@@ -66,10 +66,12 @@ poetry run python train/evaluate.py runs/canal-s1/best.zip --ksv best.ksv
 | `--nitro-cancel-penalty 5` | 噴射中放開 ↑ 每次扣 5 m（預設） |
 | `--drift-start-cost 0.2` / `--drift-repress-cost 1` | 每次開始甩尾扣 0.2 m、甩尾中同方向重按甩尾鍵扣 1 m（預設；反方向按算反胎不扣） |
 | `--drift-width-reward 5` | 彎道內甩尾每秒加 5 × 胎痕寬度（預設） |
-| `--countdown-throttle-penalty 0.2` | 倒數中、起步加速窗口之前按住 ↑ 每步扣 0.2 m（預設） |
 | `--straight-rule-both-slots` | 直線「有存氣」指兩格都滿，一格時直線斷位照給（預設開） |
 | `--start-drill 0.2` | 20% 的訓練局是起步訓練場：從起點跑到 GO 後 12 秒（預設） |
-| `--start-boost-reward 30` / `--first-gauge-reward 20` / `--first-nitro-reward 10` | 起步加速、第一管（越早越多）、第一次噴氮的獎勵（預設） |
+| `--first-gauge-reward 20` / `--first-nitro-reward 20` | 第一管、第一次噴氮的獎勵，越早越多，GO 後 12 秒為 0（預設） |
+| `--scripted-start` | 倒數由程式操作、每次都有起步加速，AI 從 GO 接手（預設開） |
+| `--endgame-no-gauge` | 手上的氮氣夠開到終點時不再給集氣獎勵（預設開） |
+| `--corner-lead-in 50` | 彎道從曲率開始前 50 m 就算（預設） |
 
 `npm run corners` 會印出自動標出的彎道，並用規則型司機檢查左右方向。
 

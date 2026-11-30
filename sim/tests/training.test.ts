@@ -83,22 +83,31 @@ test("起步訓練場：機率抽到時是起步局，正式計時（official: t
   assert.equal(env.isStartDrill, false);
 });
 
-test("起步加速獎勵：按出起步加速的那一步多拿獎勵", () => {
-  const base = new KartEnv(track, { wallPenalty: 0 });
-  const paid = new KartEnv(track, { wallPenalty: 0, startBoostReward: 30 });
-  const run = (env: KartEnv) => {
-    env.reset({ official: true });
-    let total = 0, boosts = 0;
-    while (env.msToGo > -500) {
-      const r = env.step({ ...THROTTLE, throttle: env.msToGo <= 100 ? 1 : 0 });
-      total += r.reward;
-      boosts += r.info.startBoosts;
-    }
-    return { total, boosts };
-  };
-  const a = run(base), b = run(paid);
-  assert.equal(b.boosts, 1);
-  assert.ok(Math.abs(b.total - a.total - 30) < 1e-6, `${b.total} vs ${a.total}`);
+test("自動起步：倒數由程式操作、每次都有起步加速，AI 從 GO 接手", () => {
+  const env = new KartEnv(track, { scriptedStart: true });
+  env.reset({ official: true, recordTrace: true });
+  assert.ok(env.msToGo <= 0, "reset 回來時已經 GO");
+  assert.equal(env.kart.runtime.physicsState, 1, "起步加速中");
+  assert.equal((env as any).skill.startBoost, 1);
+  const trace = env.getTrace()!;
+  const firstPress = trace.find(f => f.keys[1] === 1)!;
+  assert.ok(Math.abs(firstPress.timeMs - 16 - 7000) <= 100, `按下 ↑ 在 ${firstPress.timeMs}`);
+  // Practice starts are not affected.
+  env.reset({ official: false });
+  assert.ok(env.msToGo <= 0);
+});
+
+test("終盤：手上的氮氣夠開到終點時，直線甩尾不給集氣獎勵、照直線有氣扣分", () => {
+  const env = new KartEnv(track, { endgameNoGauge: true, gaugeReward: 100, gaugeRewardLive: true,
+    gaugeRewardContext: true, straightDriftPenalty: 1 });
+  env.reset({ official: true });
+  const remainingAt = (progress: number) => (env as any).nitroReachesFinish(progress);
+  env.kart.runtime.speedSlots[0] = 6; env.kart.runtime.speedSlots[1] = 6;
+  const full = track.laps * track.lapLength;
+  assert.equal(remainingAt(full - 100), true, "兩格氮氣夠跑最後 100 m");
+  assert.equal(remainingAt(full - 3000), false, "不夠跑 3000 m");
+  env.kart.runtime.speedSlots[0] = -1; env.kart.runtime.speedSlots[1] = -1;
+  assert.equal(remainingAt(full - 100), false, "沒有氮氣就不算終盤");
 });
 
 test("第一管獎勵：越早集滿越多，第一次噴氮另外加分", () => {
@@ -115,7 +124,9 @@ test("第一管獎勵：越早集滿越多，第一次噴氮另外加分", () =>
   assert.ok(Math.abs(fill.reward - fillRef.reward - expected) < 1e-6, `${fill.reward - fillRef.reward} vs ${expected}`);
   const fire = env.step({ ...THROTTLE, boost: 1 }), fireRef = ref.step({ ...THROTTLE, boost: 1 });
   assert.equal(fire.info.boostUses, 1);
-  assert.ok(Math.abs(fire.reward - fireRef.reward - 10) < 1e-6);
+  const fireExpected = 10 * Math.max(0, 1 - (env as any).skill.firstNitroMs / 1000 / FIRST_GAUGE_HORIZON_S);
+  assert.ok(fireExpected > 0 && fireExpected < 10);
+  assert.ok(Math.abs(fire.reward - fireRef.reward - fireExpected) < 1e-6);
 });
 
 test("甩尾中重按甩尾鍵：計數並扣分", () => {
@@ -206,17 +217,6 @@ test("反胎：先放方向鍵、再反方向按甩尾，也算反胎、不扣�
   assert.equal(s.driftRepresses, 0);
   assert.equal(s.driftEndCounterDrift, 1);
   assert.equal(s.driftEndRelease, 0);
-});
-
-test("倒數中提早按住 ↑ 扣分；窗口內按才不扣", () => {
-  const env = new KartEnv(track, { countdownThrottlePenalty: 0.2, wallPenalty: 0 });
-  const ref = new KartEnv(track, { wallPenalty: 0 });
-  env.reset({ official: true }); ref.reset({ official: true });
-  const early = env.step(THROTTLE), earlyRef = ref.step(THROTTLE);      // ~1.5 s before GO
-  assert.ok(Math.abs(earlyRef.reward - early.reward - 0.2) < 1e-6);
-  while (env.msToGo > 100) { env.step({ ...THROTTLE, throttle: 0 }); ref.step({ ...THROTTLE, throttle: 0 }); }
-  const inWindow = env.step(THROTTLE), inWindowRef = ref.step(THROTTLE);
-  assert.ok(Math.abs(inWindowRef.reward - inWindow.reward) < 1e-6);
 });
 
 test("直線規則看兩格：只有一格存氣時直線斷位照給集氣獎勵、不扣分", () => {

@@ -48,7 +48,7 @@ export interface EnvConfig {
    * With gaugeRewardLive: no gauge reward for drifting on a straight while a
    * nitro is in stock: fire it and go straight. With none in stock (even while
    * one is running) drifting on a straight (斷位) pays, to store the next one.
-   * In corners (with CORNER_LEAD_IN_M lead-in) drift charge always pays.
+   * In corners (with cornerLeadInMeters lead-in) drift charge always pays.
    */
   gaugeRewardContext: boolean;
   /** Metres deducted per drift started on a straight while a nitro is in stock (0 = off). */
@@ -60,8 +60,20 @@ export interface EnvConfig {
    * drag drift (拖飄). The user's rule, 2026-12-01.
    */
   straightRuleBothSlots: boolean;
-  /** Official start: metres deducted per step that holds ↑ during the countdown before the start-boost window. */
-  countdownThrottlePenalty: number;
+  /**
+   * Official start: the countdown is driven by a fixed script that presses ↑
+   * at the step whose keys land 72 ms before GO, inside the ±100 ms start-boost
+   * window, so every race starts with a start boost; the agent takes over at
+   * GO. A timing, not a decision: PPO cannot learn from keys it did not
+   * choose, and the start boost never came by exploration (E0–F2: 0%).
+   */
+  scriptedStart: boolean;
+  /**
+   * Near the finish: when the running nitro plus the nitros in stock already
+   * reach the finish line, gauge charge no longer pays and drifting on a
+   * straight costs like a full stock (corners still pay: drifting them is faster).
+   */
+  endgameNoGauge: boolean;
   /** Metres awarded once per corner pass, the first time the kart drifts in it. R5 (0 = off). */
   cornerDriftReward: number;
   /** The engine-grade-9 charger (充能器). Off: not trained for now. */
@@ -81,12 +93,16 @@ export interface EnvConfig {
   /** Probability that a reset is a start drill: the official start, ending startDrillSeconds after GO. */
   startDrillProbability: number;
   startDrillSeconds: number;
-  /** Official-start runs (races and drills): metres for a start boost (起步加速). */
-  startBoostReward: number;
-  /** …for the first gauge fill, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
+  /** Official-start runs (races and drills): metres for the first gauge fill, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
   firstGaugeReward: number;
-  /** …for firing the first nitro. */
+  /** …for firing the first nitro, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
   firstNitroReward: number;
+  /**
+   * A corner starts this many metres before its curvature does: good drifts
+   * begin 20–60 m early (F2 replay), so a short lead-in missed them (corner
+   * rate, corner rewards, straight rule). 10 before 2026-12-01.
+   */
+  cornerLeadInMeters: number;
   /** Practice starts: probability of starting `cornerLeadMeters` before a corner instead of anywhere. */
   cornerStartProbability: number;
   cornerLeadMeters: number;
@@ -118,7 +134,8 @@ export const DEFAULT_ENV: EnvConfig = {
   gaugeRewardContext: false,
   straightDriftPenalty: 0,
   straightRuleBothSlots: false,
-  countdownThrottlePenalty: 0,
+  scriptedStart: false,
+  endgameNoGauge: false,
   cornerDriftReward: 0,
   charger: false,
   miniBoostFirstGaugeOnly: false,
@@ -129,9 +146,9 @@ export const DEFAULT_ENV: EnvConfig = {
   driftWidthReward: 0,
   startDrillProbability: 0,
   startDrillSeconds: 12,
-  startBoostReward: 0,
   firstGaugeReward: 0,
   firstNitroReward: 0,
+  cornerLeadInMeters: 10,
   cornerStartProbability: 0,
   cornerLeadMeters: 60,
   practiceNitros: 0,
@@ -162,7 +179,7 @@ export const OBS_SIZE = 3 + LOOKAHEAD_M.length * 3 + RAY_ANGLES_DEG.length + 2 +
 /** physicsState values that are a nitro: 3 normal, 4 team, 10 dual (二段). */
 export const isNitroState = (state: number) => state === 3 || state === 4 || state === 10;
 /** A corner counts as drifted when a drift happens from this far before it until its end. */
-const CORNER_LEAD_IN_M = 10;
+const CORNER_LEAD_IN_M = 10;   // default of EnvConfig.cornerLeadInMeters
 /** firstGaugeReward falls to 0 for a first gauge this many seconds after GO. */
 export const FIRST_GAUGE_HORIZON_S = 12;
 /** Wall hits in the first second after GO never end an episode. */
@@ -460,7 +477,8 @@ export class KartEnv {
     this.skill = freshSkill();
     this.recordTrace();
     // The early countdown: no input matters, so it runs here with no keys held.
-    while (this.official && this.msToGo > AGENT_COUNTDOWN_MS) this.advance(NEUTRAL_ACTION);
+    if (this.official && this.config.scriptedStart) this.runScriptedStart();
+    else while (this.official && this.msToGo > AGENT_COUNTDOWN_MS) this.advance(NEUTRAL_ACTION);
     return this.observe();
   }
 
@@ -512,9 +530,6 @@ export class KartEnv {
     const speedBefore = this.kart.displaySpeedKmh();
     const hadFirstFill = this.skill.firstFillMs >= 0;
     const hadFirstNitro = this.skill.firstNitroMs >= 0;
-    // Keys land on the step's first frame; holding ↑ before the start-boost window does nothing (the kart is locked).
-    const msToGoAtKeys = this.msToGo - cfg.frameMs;
-    const earlyThrottle = this.official && action.throttle === 1 && msToGoAtKeys > START_BOOST_WINDOW_MS;
     const stepResult = this.advance(action);
     const route = stepResult.route;
 
@@ -525,8 +540,12 @@ export class KartEnv {
     const runtime = this.kart.runtime;
     const gaugeMax = this.kart.tuning.driftMaxGauge;
     const inNitro = isNitroState(runtime.physicsState);
-    const context = this.driveContext(route);
-    if (cfg.gaugeRewardLive) {
+    const endgame = cfg.endgameNoGauge && this.nitroReachesFinish(progress);
+    // In the endgame a straight drift is as useless as one with a full stock.
+    const context: DriveContext = endgame && this.driveContext(route) !== "corner" ? "straight-nitro" : this.driveContext(route);
+    if (endgame) {
+      // Gauge charge can no longer be used before the finish: no gauge reward.
+    } else if (cfg.gaugeRewardLive) {
       // Drift charge gained this step (pendingGauge only grows while drifting).
       const driftGain = Math.max(0, runtime.pendingGauge - this.lastPending);
       if (cfg.gaugeReward > 0 && driftGain > 0 && !(cfg.gaugeRewardContext && context === "straight-nitro"))
@@ -549,13 +568,12 @@ export class KartEnv {
     if (cfg.driftWidthReward > 0 && this.released && runtime.activeDrift && context === "corner")
       reward += cfg.driftWidthReward * this.markWidth() * cfg.tickMs / 1000;
     reward -= cfg.nitroCancelPenalty * this.stepNitroCancels;
-    if (earlyThrottle) reward -= cfg.countdownThrottlePenalty;
     // The start (races and start drills from the start line).
     if (this.official) {
-      reward += cfg.startBoostReward * this.input.startBoosts;
       if (!hadFirstFill && this.skill.firstFillMs >= 0)
         reward += cfg.firstGaugeReward * Math.max(0, 1 - this.skill.firstFillMs / 1000 / FIRST_GAUGE_HORIZON_S);
-      if (!hadFirstNitro && this.skill.firstNitroMs >= 0) reward += cfg.firstNitroReward;
+      if (!hadFirstNitro && this.skill.firstNitroMs >= 0)
+        reward += cfg.firstNitroReward * Math.max(0, 1 - this.skill.firstNitroMs / 1000 / FIRST_GAUGE_HORIZON_S);
     }
     this.progress = progress;
     this.bestProgress = Math.max(this.bestProgress, progress);
@@ -605,6 +623,33 @@ export class KartEnv {
     }
     if (terminated || truncated) info.skill = this.finalSkill();
     return { observation: this.observe(), reward, terminated, truncated, info };
+  }
+
+  /**
+   * The whole countdown on a script (see EnvConfig.scriptedStart): ↑ released,
+   * pressed on the first step whose keys land inside the start-boost window
+   * (keys apply on the step's first frame), held until the race is released.
+   */
+  private runScriptedStart(): void {
+    const frameMs = this.config.frameMs;
+    let pressed = false;
+    while (this.msToGo > 0) {
+      if (!pressed && this.msToGo - frameMs <= START_BOOST_WINDOW_MS) pressed = true;
+      this.advance(pressed ? { steer: 0, throttle: 1, drift: 0, boost: 0 } : NEUTRAL_ACTION);
+      if (this.input.startBoosts > 0) this.skill.startBoost = 1;
+    }
+  }
+
+  /** Official runs: the running nitro plus the stock already reach the finish line (EnvConfig.endgameNoGauge). */
+  private nitroReachesFinish(progress: number): boolean {
+    if (!this.official || this.drill) return false;
+    const runtime = this.kart.runtime;
+    const nitroMs = Math.max(1, this.kart.tuning.normalBoosterTime);
+    const running = isNitroState(runtime.physicsState) ? Math.max(0, runtime.stateRemainingMs) : 0;
+    const stock = runtime.speedSlots.filter((slot: number) => slot === 6).length;
+    const speed = Math.max(this.kart.displaySpeedKmh(), 150) / 3.6;
+    const remaining = this.track.laps * this.track.lapLength - progress;
+    return (running + stock * nitroMs) / 1000 * speed >= remaining;
   }
 
   /**
@@ -679,7 +724,7 @@ export class KartEnv {
    * straight is the place to drift (斷位) for the next one.
    */
   private driveContext(route: any): DriveContext {
-    if (cornerAt(this.corners, lapDistance(this.corners, route), CORNER_LEAD_IN_M) >= 0) return "corner";
+    if (cornerAt(this.corners, lapDistance(this.corners, route), this.config.cornerLeadInMeters) >= 0) return "corner";
     const slots = this.kart.runtime.speedSlots;
     const stocked = this.config.straightRuleBothSlots ? slots[0] === 6 && slots[1] === 6 : slots[0] === 6;
     return stocked ? "straight-nitro" : "straight-empty";
@@ -713,7 +758,7 @@ export class KartEnv {
     }
     if (this.wastedFill) s.wastedFills += 1;
 
-    const index = cornerAt(this.corners, lapDistance(this.corners, route), CORNER_LEAD_IN_M);
+    const index = cornerAt(this.corners, lapDistance(this.corners, route), this.config.cornerLeadInMeters);
     if (index !== this.cornerIndex) {
       const speed = this.kart.displaySpeedKmh();
       if (this.cornerIndex >= 0) {
@@ -725,7 +770,8 @@ export class KartEnv {
       this.cornerIndex = index;
       this.cornerDrifted = false;
     }
-    if (index >= 0 && !this.cornerDrifted && this.kart.runtime.activeDrift) {
+    // Drifted = sliding in the corner: the drift itself, or the slide it leaves after an early counter-steer.
+    if (index >= 0 && !this.cornerDrifted && (this.kart.runtime.activeDrift || this.kart.state.drifting === true)) {
       this.cornerDrifted = true;
       return 1;
     }
