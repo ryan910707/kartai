@@ -174,6 +174,7 @@ test("直線小甩尾：胎痕結束時集氣不到 0.15 管扣 smallSlidePenalt
   const pen = straightDrift({ smallSlidePenalty: 8 }, 1), ref = straightDrift({}, 1);
   assert.equal(ref.skill.slides, 1);
   const small = ref.skill.smallSlides;
+  assert.equal(ref.skill.straightSmallSlides, small, "起跑直線上的小甩尾都算直線小甩尾");
   assert.ok(Math.abs(ref.total - pen.total - 8 * small) < 1e-6, `${ref.total - pen.total} vs ${8 * small}`);
 });
 
@@ -409,6 +410,74 @@ test("拖飄：彎道內有胎痕、時速超過門檻連續 dragDriftMinS 之�
   assert.ok(Math.abs(on.total - off.total - 10 * 0.032 * ticks) < 1e-6, `${on.total - off.total}`);
   // The first 0.5 s (16 ticks) of each span is not paid.
   assert.ok(ticks <= 40 - 16, `${ticks}`);
+});
+
+test("拖飄：途中重按甩尾鍵就重新計時（dragDriftOnePress），關掉時照算", () => {
+  const run = (dragDriftOnePress: boolean) => {
+    const env = new KartEnv(track, {
+      wallPenalty: 0, dragDriftReward: 10, dragDriftKmh: 60, dragDriftMinS: 0.5, dragDriftOnePress,
+      cornerStartProbability: 1, cornerLeadMeters: 5, practiceSpeedKmh: 150,
+    });
+    env.reset({ official: false });
+    // Hold the drift, tap the drift key off and on every 8 steps (re-presses while sliding).
+    for (let i = 0; i < 40; i++) env.step({ steer: 1, throttle: 1, drift: i % 8 === 7 ? 0 : 1, boost: 0 });
+    return (env as any).skill;
+  };
+  const once = run(true), any = run(false);
+  assert.equal(once.dragDriftTicks, 0, "每 8 步重按一次，撐不到 0.5 秒（16 步）");
+  assert.ok(once.dragDriftTicks <= any.dragDriftTicks);
+});
+
+test("一段胎痕最多按 slidePressLimit 次甩尾，之後每多按一次扣 slideExtraPressPenalty", () => {
+  const run = (slideExtraPressPenalty: number) => {
+    const env = new KartEnv(track, {
+      wallPenalty: 0, slidePressLimit: 2, slideExtraPressPenalty,
+      cornerStartProbability: 1, cornerLeadMeters: 5, practiceSpeedKmh: 150,
+    });
+    env.reset({ official: false });
+    let total = 0;
+    // 5 presses: drift key on, off, on, off, ...
+    for (let i = 0; i < 10; i++) total += env.step({ steer: 1, throttle: 1, drift: i % 2 === 0 ? 1 : 0, boost: 0 }).reward;
+    return { total, skill: (env as any).skill, env };
+  };
+  const pen = run(5), ref = run(0);
+  assert.equal(ref.skill.slides, 0, "胎痕沒斷過（段數在胎痕結束時才算）");
+  assert.equal(ref.env.kart.state.drifting, true);
+  assert.equal(ref.skill.slideExtraPresses, 3, "第 3、4、5 次");
+  assert.ok(Math.abs(ref.total - pen.total - 3 * 5) < 1e-6, `${ref.total - pen.total}`);
+});
+
+test("反胎（反方向按甩尾）重新計數：連續彎左右交替按不扣分", () => {
+  const env = new KartEnv(track, {
+    wallPenalty: 0, slidePressLimit: 2, slideExtraPressPenalty: 5,
+    cornerStartProbability: 1, cornerLeadMeters: 5, practiceSpeedKmh: 150,
+  });
+  env.reset({ official: false });
+  // Right, then counter-drift left, right, left...: each press flips the direction.
+  for (let i = 0; i < 10; i++) {
+    const steer = Math.floor(i / 2) % 2 === 0 ? 1 : 2;
+    env.step({ steer, throttle: 1, drift: i % 2 === 0 ? 1 : 0, boost: 0 });
+  }
+  const s = (env as any).skill;
+  assert.ok(s.driftEndCounterDrift >= 2, `反胎 ${s.driftEndCounterDrift}`);
+  assert.equal(s.slideExtraPresses, 0);
+});
+
+test("一段胎痕結束後重新計數：兩段各按 2 次不扣分", () => {
+  const env = new KartEnv(track, {
+    wallPenalty: 0, slidePressLimit: 2, slideExtraPressPenalty: 5,
+    cornerStartProbability: 1, cornerLeadMeters: 5, practiceSpeedKmh: 150,
+  });
+  env.reset({ official: false });
+  const presses = (n: number) => {
+    for (let i = 0; i < 2 * n; i++) env.step({ steer: 1, throttle: 1, drift: i % 2 === 0 ? 1 : 0, boost: 0 });
+  };
+  presses(2);
+  // Straighten up until the marks and the drift are gone.
+  for (let i = 0; i < 60 && (env.kart.state.drifting === true || env.kart.runtime.activeDrift === true); i++) env.step(THROTTLE);
+  assert.notEqual(env.kart.state.drifting, true);
+  presses(2);
+  assert.equal((env as any).skill.slideExtraPresses, 0);
 });
 
 test("拖飄：直線上的胎痕不算", () => {

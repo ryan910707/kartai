@@ -316,7 +316,8 @@ def job_command(job: dict[str, Any]) -> list[str]:
              "driftWidthReward": "--drift-width-reward", "startDrill": "--start-drill",
              "firstGaugeReward": "--first-gauge-reward",
              "firstNitroReward": "--first-nitro-reward",
-             "cornerLeadIn": "--corner-lead-in",
+             "cornerLeadIn": "--corner-lead-in", "cornerLeadOut": "--corner-lead-out",
+             "slidePressLimit": "--slide-press-limit", "slideExtraPressPenalty": "--slide-extra-press-penalty",
              "seed": "--seed", "workers": "--workers"}
     for key, flag in flags.items():
         if job.get(key) is not None:

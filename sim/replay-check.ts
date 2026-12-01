@@ -7,6 +7,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { K } from "./kartsim.ts";
 import { loadTrack, type TrackBundle } from "./load-track.ts";
 import { createKart } from "./kart.ts";
@@ -54,7 +55,7 @@ export async function rerunKeyLog(track: TrackBundle, log: KartaiKeyLog): Promis
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const file = process.argv[2];
   if (!file) throw new Error("用法：npm run replay-check -- <file.ksv> [trackId]");
   const decoded = await decodeKsv(new Uint8Array(await readFile(file)), process.argv[3] ?? "village_I04");

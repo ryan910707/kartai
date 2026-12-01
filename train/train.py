@@ -75,6 +75,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="拖飄：彎道內有胎痕、時速超過 --drag-drift-kmh 連續 --drag-drift-min-s 秒之後，每秒加幾公尺（0 = 關；F13 起 20）")
     p.add_argument("--drag-drift-kmh", type=float, default=265.0, help="高速拖飄的門檻時速（F13 用 275 幾乎碰不到，F14 起 265）")
     p.add_argument("--drag-drift-min-s", type=float, default=0.5)
+    p.add_argument("--drag-drift-one-press", action=argparse.BooleanOptionalAction, default=True,
+                   help="拖飄途中再按甩尾鍵就重新計時：拖飄要用方向鍵延長，重按甩尾只會變慢（F18 起）")
+    p.add_argument("--slide-press-limit", type=int, default=2,
+                   help="一段胎痕（開始到結束，不分彎道直線）最多按幾次甩尾鍵：入彎＋反胎出彎（雙甩＋反胎只有 U 彎才有，F18 起）")
+    p.add_argument("--slide-extra-press-penalty", type=float, default=5.0,
+                   help="一段胎痕超過 --slide-press-limit 之後，每多按一次甩尾扣幾公尺（0 = 關；F18 起 5）")
     p.add_argument("--held-gauge-penalty", type=float, default=10.0,
                    help="沒在噴、手上沒氣，這顆甩尾卻已經集滿一管（要收尾才會變成氮氣），每秒扣幾公尺，這段時間也不給拖飄獎勵（F15 起）")
     p.add_argument("--small-drift-penalty", type=float, default=0.0,
@@ -107,6 +113,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="第一管、第一次噴氮氣的獎勵在 GO 後幾秒降到 0（F4 起 12 → 6，鼓勵起步加速期間就甩尾存氣）")
     p.add_argument("--corner-lead-in", type=float, default=50.0,
                    help="彎道從曲率開始前幾公尺就算（甩尾率、彎道獎勵、直線規則；2026-12-01 起 10 → 50）")
+    p.add_argument("--corner-lead-out", type=float, default=50.0,
+                   help="出彎緩衝：曲率結束後幾公尺內獎勵仍算彎道（拖飄、小甩尾、兩格滿集氣）；統計指標不用（F17 起 0 → 50）")
     p.add_argument("--official-start", type=float, default=0.25, help="從正式起點出發的比例")
     # Skill shaping (M3.6). R1, R2, R5 are on by default (the user's choice, 2026-11-30).
     p.add_argument("--nitro-reward", type=float, default=2.0, help="R1：噴射中每秒加幾公尺（0 = 關）")
@@ -190,6 +198,9 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "dragDriftReward": args.drag_drift_reward,
         "dragDriftKmh": args.drag_drift_kmh,
         "dragDriftMinS": args.drag_drift_min_s,
+        "dragDriftOnePress": args.drag_drift_one_press,
+        "slidePressLimit": args.slide_press_limit,
+        "slideExtraPressPenalty": args.slide_extra_press_penalty,
         "straightDriftStartCost": args.straight_drift_cost,
         "smallSlidePenalty": args.small_drift_penalty,
         "idleNitroPenalty": args.idle_nitro_penalty,
@@ -206,6 +217,7 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "firstGaugeHorizonS": args.first_gauge_horizon,
         "firstNitroReward": args.first_nitro_reward,
         "cornerLeadInMeters": args.corner_lead_in,
+        "cornerLeadOutMeters": args.corner_lead_out,
     }
 
 
@@ -222,7 +234,7 @@ SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftRew
                 "nitroCancelPenalty", "driftStartCost", "driftRepressCost", "driftWidthReward",
                 "firstGaugeReward", "firstNitroReward", "straightDriftStartCost", "smallSlidePenalty",
                 "idleNitroPenalty", "straightMarkPenalty", "straightEmptyMarkPenalty",
-                "straightSpeedReward", "dragDriftReward", "heldGaugePenalty")
+                "straightSpeedReward", "dragDriftReward", "heldGaugePenalty", "slideExtraPressPenalty")
 
 
 def shaping_scale(anneal: list[float] | None, fraction: float) -> float:
@@ -328,6 +340,7 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         "driftRepressesPerEpisode": round(total("driftRepresses") / n, 2) if n else None,
         "slidesPerEpisode": round(total("slides") / n, 2) if n else None,
         "smallSlidesPerEpisode": round(total("smallSlides") / n, 2) if n else None,
+        "straightSmallSlidesPerEpisode": round(total("straightSmallSlides") / n, 2) if n else None,
         "bigStraightSlidesPerEpisode": round(total("bigStraightSlides") / n, 2) if n else None,
         "straightSlideGaugePerEpisode": round(total("straightSlideGauge") / n, 2) if n else None,
         "straightMiniBoostsPerEpisode": round(total("straightMiniBoosts") / n, 2) if n else None,
@@ -339,6 +352,7 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         "heldGaugeSecPerEpisode": round(total("heldGaugeTicks") * 0.032 / n, 2) if n else None,
         "dragDriftSecPerEpisode": round(total("dragDriftTicks") * 0.032 / n, 2) if n else None,
         "dragDriftsPerEpisode": round(total("dragDrifts") / n, 2) if n else None,
+        "slideExtraPressesPerEpisode": round(total("slideExtraPresses") / n, 2) if n else None,
         "straightCleanBoostKmh": ratio(total("straightCleanBoostSpeedSum"), total("straightCleanBoostTicks")),
         "idleNitroSecPerEpisode": round(total("idleNitroTicks") * 0.032 / n, 2) if n else None,
         "idleNitroFireableSecPerEpisode": round(total("idleNitroFireableTicks") * 0.032 / n, 2) if n else None,
@@ -530,6 +544,7 @@ def skill_line(skill: dict[str, Any] | None, start_seconds: float = 5.0) -> str:
             f"  直線有氣甩尾 {skill.get('straightNitroDriftStartsPerEpisode', '—')} 次"
             f"  胎痕寬度 {pct(skill.get('markWidth'))}  每彎甩尾 {skill.get('driftsPerCorner', '—')}"
             f"  小甩尾 {skill.get('smallSlidesPerEpisode', '—')}/{skill.get('slidesPerEpisode', '—')}"
+            f"（直線 {skill.get('straightSmallSlidesPerEpisode', '—')}）"
             f"  斷位 {skill.get('bigStraightSlidesPerEpisode', '—')}"
             f"  有氣沒噴 {skill.get('idleNitroSecPerEpisode', '—')} s（可噴 {skill.get('idleNitroFireableSecPerEpisode', '—')} s）"
             f"  斷位小噴 {skill.get('straightMiniBoostsPerEpisode', '—')}"
@@ -539,6 +554,7 @@ def skill_line(skill: dict[str, Any] | None, start_seconds: float = 5.0) -> str:
             f"  超過 280 {skill.get('straightFastSecPerEpisode', '—')} s"
             f"  高速拖飄 {skill.get('dragDriftsPerEpisode', '—')} 段 {skill.get('dragDriftSecPerEpisode', '—')} s"
             f"  氣卡在甩尾 {skill.get('heldGaugeSecPerEpisode', '—')} s"
+            f"  一段胎痕多按甩尾 {skill.get('slideExtraPressesPerEpisode', '—')}"
             f"  起步 {start_seconds:g} 秒 {skill.get('startProgressM', '—')} m")
 
 

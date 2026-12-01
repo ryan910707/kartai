@@ -115,9 +115,20 @@ export interface EnvConfig {
    * 拖飄: metres per second in a corner with tire marks above dragDriftKmh,
    * paid once that has held for dragDriftMinS without a break (a tapped small
    * drift restarts the clock). Corners only, so a straight in a nitro does not
-   * turn back into one long drift (0 = off).
+   * turn back into one long drift (0 = off). A drift-key press during the run
+   * restarts the clock too (dragDriftOnePress): a drag is stretched with the
+   * arrows, and re-pressing drift only loses speed (the user, 2026-12-01).
    */
   dragDriftReward: number;
+  dragDriftOnePress: boolean;
+  /**
+   * Drift-key presses allowed in one slide (tire marks start to end, anywhere):
+   * drift in + counter-drift out is at most 2 (a double drift + counter-drift
+   * is rare, U-turns only; the user, 2026-12-01). Each press beyond it costs
+   * slideExtraPressPenalty metres (0 = off).
+   */
+  slidePressLimit: number;
+  slideExtraPressPenalty: number;
   dragDriftKmh: number;
   dragDriftMinS: number;
   /**
@@ -166,6 +177,13 @@ export interface EnvConfig {
    * rate, corner rewards, straight rule). 10 before 2026-12-01.
    */
   cornerLeadInMeters: number;
+  /**
+   * The drive context (corner rewards, straight rules: drag drift, small-slide
+   * penalty, gauge with both slots full) stays "corner" this many metres past
+   * the end of a corner's curvature: a drag drift carries on out of it (the
+   * user, 2026-12-01). Corner metrics (drift rate, speed kept) do not use it.
+   */
+  cornerLeadOutMeters: number;
   /** Practice starts: probability of starting `cornerLeadMeters` before a corner instead of anywhere. */
   cornerStartProbability: number;
   cornerLeadMeters: number;
@@ -209,8 +227,11 @@ export const DEFAULT_ENV: EnvConfig = {
   straightSpeedReward: 0,
   straightFastKmh: 280,
   dragDriftReward: 0,
+  dragDriftOnePress: true,
   dragDriftKmh: 275,
   dragDriftMinS: 0.5,
+  slidePressLimit: 2,
+  slideExtraPressPenalty: 0,
   straightDriftStartCost: 0,
   smallSlidePenalty: 0,
   idleNitroPenalty: 0,
@@ -226,6 +247,7 @@ export const DEFAULT_ENV: EnvConfig = {
   firstNitroReward: 0,
   firstGaugeHorizonS: 12,
   cornerLeadInMeters: 10,
+  cornerLeadOutMeters: 0,
   cornerStartProbability: 0,
   cornerLeadMeters: 60,
   practiceNitros: 0,
@@ -378,6 +400,8 @@ export interface SkillStats {
   /** Slides; those that charged < SMALL_DRIFT_GAUGE (小甩尾); off-corner ones that charged ≥ BIG_DRIFT_GAUGE (斷位). */
   slides: number;
   smallSlides: number;
+  /** Small slides that started off a corner: the ones smallSlidePenalty charges. */
+  straightSmallSlides: number;
   bigStraightSlides: number;
   /** Gauges charged by slides that started off a corner. */
   straightSlideGauge: number;
@@ -400,6 +424,8 @@ export interface SkillStats {
   straightFastTicks: number;
   /** Ticks after GO with a full gauge held in the drift, no nitro running and none in stock. */
   heldGaugeTicks: number;
+  /** Drift-key presses in one slide beyond slidePressLimit. */
+  slideExtraPresses: number;
   /** 拖飄 ticks paid by dragDriftReward, and the spans that reached dragDriftMinS. */
   dragDriftTicks: number;
   dragDrifts: number;
@@ -421,9 +447,9 @@ const freshSkill = (): SkillStats => ({
   wastedFills: 0, cornersPassed: 0, cornersDrifted: 0, boostPresses: 0, rejectedBoostPresses: 0,
   nitroCancels: 0, cornerDriftStarts: 0, straightNitroDriftStarts: 0, straightEmptyDriftStarts: 0,
   drifts: 0, driftTicks: 0, driftWidthSum: 0, driftRepresses: 0, slides: 0, smallSlides: 0,
-  bigStraightSlides: 0, straightSlideGauge: 0, idleNitroTicks: 0, idleNitroFireableTicks: 0, finishStock: -1, last500Ms: -1,
+  straightSmallSlides: 0, bigStraightSlides: 0, straightSlideGauge: 0, idleNitroTicks: 0, idleNitroFireableTicks: 0, finishStock: -1, last500Ms: -1,
   straightMiniBoosts: 0, straightMarkTicks: 0, straightNitroMarkTicks: 0,
-  straightNitroBoostTicks: 0, straightCleanBoostTicks: 0, straightCleanBoostSpeedSum: 0, straightFastTicks: 0, dragDriftTicks: 0, dragDrifts: 0, heldGaugeTicks: 0, driftEndCounterSteer: 0,
+  straightNitroBoostTicks: 0, straightCleanBoostTicks: 0, straightCleanBoostSpeedSum: 0, straightFastTicks: 0, dragDriftTicks: 0, dragDrifts: 0, heldGaugeTicks: 0, slideExtraPresses: 0, driftEndCounterSteer: 0,
   driftEndCounterDrift: 0, driftEndRelease: 0, driftEndWall: 0, cornerSpeedKeptSum: 0,
   startBoost: 0, firstNitroMs: -1, startProgress: -1,
 });
@@ -525,6 +551,12 @@ export class KartEnv {
   /** Consecutive ticks in a corner with tire marks above dragDriftKmh. */
   private dragRun = 0;
   private stepRepresses = 0;
+  /** The drift key went down this step (any press: new drift, re-press, counter-drift). */
+  private stepDriftPress = false;
+  /** Drift-key presses in the current slide (reset once the marks and the drift are gone, or by a counter-drift). */
+  private slidePresses = 0;
+  /** This step's drift press was a counter-drift (反胎): it starts the count again. */
+  private stepCounterDrift = false;
 
   constructor(readonly track: TrackBundle, config: Partial<EnvConfig> = {}) {
     this.config = { ...DEFAULT_ENV, ...config };
@@ -609,6 +641,7 @@ export class KartEnv {
     this.skill = freshSkill();
     this.lastNitroCancelTick = -1e9;
     this.dragRun = 0;
+    this.slidePresses = 0;
     this.recordTrace();
     // The early countdown: no input matters, so it runs here with no keys held.
     if (this.official && this.config.scriptedStart) this.runScriptedStart();
@@ -626,6 +659,8 @@ export class KartEnv {
     const activeBefore = runtime.activeDrift === true;
     this.stepNitroCancels = 0;
     this.stepRepresses = 0;
+    this.stepDriftPress = false;
+    this.stepCounterDrift = false;
     const result = this.stepper.step(action, () => {
       if (!this.released) return;
       if (action.boost === 1 && lastAction.boost !== 1) {
@@ -706,7 +741,19 @@ export class KartEnv {
       }
       const dragging = context === "corner" && this.kart.state.drifting === true
         && this.kart.displaySpeedKmh() > cfg.dragDriftKmh;
-      this.dragRun = dragging ? this.dragRun + 1 : 0;
+      // Drift-key presses per slide (tire marks start to end): beyond slidePressLimit each one costs.
+      // A counter-drift (反胎) starts the count again: it is the drift into the next corner.
+      if (this.stepCounterDrift) this.slidePresses = 0;
+      if (this.stepDriftPress && ++this.slidePresses > cfg.slidePressLimit) {
+        this.skill.slideExtraPresses += 1;
+        reward -= cfg.slideExtraPressPenalty;
+      }
+      if (!this.stepDriftPress && this.kart.state.drifting !== true && this.kart.runtime.activeDrift !== true) {
+        this.slidePresses = 0;
+      }
+      // A drift-key press restarts the run: the drag must be stretched with the arrows.
+      const pressBreak = cfg.dragDriftOnePress && this.stepDriftPress;
+      this.dragRun = dragging && !pressBreak ? this.dragRun + 1 : 0;
       const dragMinTicks = Math.max(1, Math.round(cfg.dragDriftMinS * 1000 / cfg.tickMs));
       if (this.dragRun === dragMinTicks) this.skill.dragDrifts += 1;
       if (this.dragRun > dragMinTicks && !(cfg.heldGaugePenalty > 0 && heldGauge)) {
@@ -871,13 +918,16 @@ export class KartEnv {
       this.pendingRelease = undefined;
     }
     const pressed = action.drift === 1 && last.drift !== 1;
+    if (pressed) this.stepDriftPress = true;
     if (pressed) {
       if (this.pendingRelease && opposite(this.pendingRelease.steer, action.steer)) {
         s.driftEndCounterDrift += 1;
         this.pendingRelease = undefined;
+        this.stepCounterDrift = true;
       } else if (driftingBefore && opposite(this.driftSteer, action.steer)) {
         // A counter-drift however the keys were released (arrow first, or a longer gap): never a re-press.
         s.driftEndCounterDrift += 1;
+        this.stepCounterDrift = true;
         if (this.lastEndRelease) { s.driftEndRelease -= 1; this.lastEndRelease = false; }
       } else if (driftingBefore) {
         // Only a re-press toward the same side is the mid-drift spamming that costs.
@@ -921,6 +971,7 @@ export class KartEnv {
       s.slides += 1;
       if (gauges < SMALL_DRIFT_GAUGE) s.smallSlides += 1;
       if (straight) {
+        if (gauges < SMALL_DRIFT_GAUGE) s.straightSmallSlides += 1;
         s.straightSlideGauge += gauges;
         if (gauges >= BIG_DRIFT_GAUGE) s.bigStraightSlides += 1;
       }
@@ -950,7 +1001,8 @@ export class KartEnv {
    * straight is the place to drift (斷位) for the next one.
    */
   private driveContext(route: any): DriveContext {
-    if (cornerAt(this.corners, lapDistance(this.corners, route), this.config.cornerLeadInMeters) >= 0) return "corner";
+    if (cornerAt(this.corners, lapDistance(this.corners, route), this.config.cornerLeadInMeters,
+      this.config.cornerLeadOutMeters) >= 0) return "corner";
     const slots = this.kart.runtime.speedSlots;
     const stocked = this.config.straightRuleBothSlots ? slots[0] === 6 && slots[1] === 6 : slots[0] === 6;
     return stocked ? "straight-nitro" : "straight-empty";

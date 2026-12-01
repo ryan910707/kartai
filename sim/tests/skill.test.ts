@@ -46,6 +46,14 @@ test("彎道：城鎮運河每圈 5 個彎，全部右彎，各轉 30°–95°",
   assert.ok(Math.abs(map.lapLength - track.lapLength) < 1e-6);
 });
 
+test("彎道：出彎緩衝（after）讓曲率結束後幾公尺仍算同一個彎", () => {
+  const map = findCorners(track, 1);
+  const c = map.corners[0]!;
+  assert.equal(cornerAt(map, c.end + 10), -1, "沒有緩衝時出彎就是直線");
+  assert.equal(cornerAt(map, c.end + 10, 0, 50), 0);
+  assert.equal(cornerAt(map, c.end + 60, 0, 50), -1, "緩衝之外又是直線");
+});
+
 test("彎道：起點的圈內距離接近一圈的終點（起點在最後一段）", () => {
   const env = new KartEnv(track);
   env.reset({ official: true });

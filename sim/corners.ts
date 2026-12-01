@@ -159,11 +159,11 @@ export function lapDistance(map: CornerMap, route: { section: number; localDista
   return ((d % map.lapLength) + map.lapLength) % map.lapLength;
 }
 
-/** Index of the corner containing lap distance `d` (with `before` metres of lead-in), or -1. */
-export function cornerAt(map: CornerMap, d: number, before = 0): number {
+/** Index of the corner containing lap distance `d` (with `before` metres of lead-in and `after` of lead-out), or -1. */
+export function cornerAt(map: CornerMap, d: number, before = 0, after = 0): number {
   for (let i = 0; i < map.corners.length; i++) {
     const c = map.corners[i]!;
-    for (const x of [d, d + map.lapLength]) if (x >= c.start - before && x < c.end) return i;
+    for (const x of [d, d + map.lapLength]) if (x >= c.start - before && x < c.end + after) return i;
   }
   return -1;
 }
