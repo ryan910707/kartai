@@ -388,3 +388,50 @@ test("直線高速：時速超過門檻時每秒加 straightSpeedReward，並計
   // launch() also crosses the threshold before the measured steps; compare the whole episode's count.
   assert.ok(Math.abs(on.total - off.total - 10 * 0.032 * 10) < 1e-6, `${on.total - off.total}`);
 });
+
+test("拖飄：彎道內有胎痕、時速超過門檻連續 dragDriftMinS 之後每秒加分；直線不算", () => {
+  // A corner start with a drift held through it; thresholds low enough for the practice speed.
+  const run = (dragDriftReward: number) => {
+    const env = new KartEnv(track, {
+      wallPenalty: 0, dragDriftReward, dragDriftKmh: 60, dragDriftMinS: 0.5,
+      cornerStartProbability: 1, cornerLeadMeters: 5, practiceSpeedKmh: 150,
+    });
+    env.reset({ official: false });
+    let total = 0;
+    for (let i = 0; i < 40; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+    return { total, skill: (env as any).skill };
+  };
+  const on = run(10), off = run(0);
+  assert.ok(off.skill.dragDrifts >= 1, `段數 ${off.skill.dragDrifts}`);
+  const ticks = off.skill.dragDriftTicks;
+  assert.ok(ticks > 0, `${ticks}`);
+  assert.equal(on.skill.dragDriftTicks, ticks);
+  assert.ok(Math.abs(on.total - off.total - 10 * 0.032 * ticks) < 1e-6, `${on.total - off.total}`);
+  // The first 0.5 s (16 ticks) of each span is not paid.
+  assert.ok(ticks <= 40 - 16, `${ticks}`);
+});
+
+test("拖飄：直線上的胎痕不算", () => {
+  const env = new KartEnv(track, { wallPenalty: 0, dragDriftReward: 10, dragDriftKmh: 60 });
+  launch(env, 40);
+  for (let i = 0; i < 30; i++) env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 });
+  assert.equal((env as any).skill.dragDriftTicks, 0);
+});
+
+test("氣卡在甩尾：沒在噴、手上沒氣、這顆甩尾已集滿一管時每秒扣 heldGaugePenalty，並計時", () => {
+  const run = (heldGaugePenalty: number) => {
+    const env = new KartEnv(track, { wallPenalty: 0, heldGaugePenalty });
+    launch(env, 60);
+    let total = 0;
+    for (let i = 0; i < 3; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+    // A drift with a full gauge waiting to commit.
+    env.kart.runtime.pendingGauge = env.kart.tuning.driftMaxGauge;
+    for (let i = 0; i < 5; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+    return { total, skill: (env as any).skill, env };
+  };
+  const pen = run(10), ref = run(0);
+  const ticks = ref.skill.heldGaugeTicks;
+  assert.ok(ticks >= 1, `${ticks}`);
+  assert.equal(pen.skill.heldGaugeTicks, ticks);
+  assert.ok(Math.abs(ref.total - pen.total - 10 * 0.032 * ticks) < 1e-6, `${ref.total - pen.total}`);
+});

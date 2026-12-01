@@ -62,17 +62,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="小噴獎勵只在第一管之前給（F5 起預設全程都給，獎勵斷位 + 小噴；兩格滿的直線和終盤不給）")
     p.add_argument("--mini-boost-no-stock-only", action=argparse.BooleanOptionalAction, default=True,
                    help="小噴獎勵只在手上沒有氮氣時給：有氣就該噴，不該留著換小噴（F9 起；F7 留氣刷小噴）")
-    p.add_argument("--straight-mark-penalty", type=float, default=10.0,
-                   help="兩格都滿（或終盤）的直線上，每秒有胎痕扣幾公尺（0 = 關；F9 起；按秒算，一直甩不斷也會扣）")
+    p.add_argument("--straight-mark-penalty", type=float, default=0.0,
+                   help="兩格都滿（或終盤）的直線上，每秒有胎痕扣幾公尺（0 = 關；F9–F13 用 10，F14 起 0）")
     p.add_argument("--straight-empty-mark-penalty", type=float, default=0.0,
                    help="沒滿兩格的直線上，每秒有胎痕扣幾公尺（0 = 關）：集氣好的斷位抵得過，拖很久集不到氣的不划算")
-    p.add_argument("--straight-speed-reward", type=float, default=0.0,
-                   help="時速超過 --straight-fast-kmh 時每秒加幾公尺，彎道也算（拖飄過彎也會超過）（0 = 關；F11 試 10）")
+    p.add_argument("--straight-speed-reward", type=float, default=10.0,
+                   help="時速超過 --straight-fast-kmh 時每秒加幾公尺，彎道也算（拖飄過彎也會超過）（0 = 關；F11 起 10）")
     p.add_argument("--straight-fast-kmh", type=float, default=280.0, help="直線高速獎勵的門檻時速")
     p.add_argument("--mini-boost-no-nitro", action=argparse.BooleanOptionalAction, default=True,
                    help="噴氮氣中、或剛取消氮氣後 0.64 秒內的小噴不給獎勵（F12 起；F11b 每場放 ↑ 中斷氮氣 21 次去做小噴）")
-    p.add_argument("--small-drift-penalty", type=float, default=8.0,
-                   help="直線上一段胎痕結束時集氣不到 0.15 管（小甩尾），扣幾公尺（0 = 關；F6 起）")
+    p.add_argument("--drag-drift-reward", type=float, default=20.0,
+                   help="拖飄：彎道內有胎痕、時速超過 --drag-drift-kmh 連續 --drag-drift-min-s 秒之後，每秒加幾公尺（0 = 關；F13 起 20）")
+    p.add_argument("--drag-drift-kmh", type=float, default=265.0, help="高速拖飄的門檻時速（F13 用 275 幾乎碰不到，F14 起 265）")
+    p.add_argument("--drag-drift-min-s", type=float, default=0.5)
+    p.add_argument("--held-gauge-penalty", type=float, default=10.0,
+                   help="沒在噴、手上沒氣，這顆甩尾卻已經集滿一管（要收尾才會變成氮氣），每秒扣幾公尺，這段時間也不給拖飄獎勵（F15 起）")
+    p.add_argument("--small-drift-penalty", type=float, default=0.0,
+                   help="直線上一段胎痕結束時集氣不到 0.15 管（小甩尾），扣幾公尺（0 = 關；F6–F13 用 8，F14 起 0）")
     p.add_argument("--idle-nitro-penalty", type=float, default=10.0,
                    help="手上有氮氣、沒在噴、而且當下按得出來（不在大甩尾後 0.5 秒的鎖定窗口），每秒扣幾公尺（F6 起）")
     p.add_argument("--flying-pet", default="dragon",
@@ -86,7 +92,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="噴射中放開 ↑ 取消噴射，每次扣幾公尺（F12 起 5 → 15）")
     # Drift quality
     p.add_argument("--drift-start-cost", type=float, default=0.0, help="每開始一次甩尾扣幾公尺（0.5 → 0.2，F6 起 0：小甩尾改由 --small-drift-penalty 處理）")
-    p.add_argument("--drift-repress-cost", type=float, default=1.0, help="甩尾中重按甩尾鍵，每次扣幾公尺")
+    p.add_argument("--drift-repress-cost", type=float, default=0.0,
+                   help="甩尾中同方向重按甩尾鍵，每次扣幾公尺（F14 起 1 → 0：有些彎要同方向壓兩次甩尾，使用者 2026-12-01）")
     p.add_argument("--drift-width-reward", type=float, default=0.0,
                    help="彎道內甩尾每秒加幾公尺 × 胎痕寬度（cos 側滑角）；F9 起 5 → 0：按甩尾秒數給分，F7 因此 93% 的時間都在甩")
     # Start drill and start rewards
@@ -109,8 +116,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="R5：每個彎第一次甩尾加幾公尺（0 = 關；F6 起 5 → 0，避免進彎前先點一個小甩尾領分）")
     p.add_argument("--gauge-context", action=argparse.BooleanOptionalAction, default=True,
                    help="直線上手上有存氣時甩尾不給集氣獎勵；彎道和沒存氣的直線（斷位，噴射中也算）照給（--no-gauge-context 關閉）")
-    p.add_argument("--straight-drift-penalty", type=float, default=1.0,
-                   help="直線上手上有存氣時每開始一次甩尾扣幾公尺（0 = 關）")
+    p.add_argument("--straight-drift-penalty", type=float, default=0.0,
+                   help="直線上手上有存氣時每開始一次甩尾扣幾公尺（0 = 關；F13 以前用 1，F14 起 0）")
     p.add_argument("--straight-rule-both-slots", action=argparse.BooleanOptionalAction, default=True,
                    help="直線規則的「有存氣」指兩格都滿；只有一格時直線斷位照給（多甩一顆）。--no-straight-rule-both-slots 改回一格就算")
     p.add_argument("--scripted-start", action=argparse.BooleanOptionalAction, default=True,
@@ -180,9 +187,13 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "straightEmptyMarkPenalty": args.straight_empty_mark_penalty,
         "straightSpeedReward": args.straight_speed_reward,
         "straightFastKmh": args.straight_fast_kmh,
+        "dragDriftReward": args.drag_drift_reward,
+        "dragDriftKmh": args.drag_drift_kmh,
+        "dragDriftMinS": args.drag_drift_min_s,
         "straightDriftStartCost": args.straight_drift_cost,
         "smallSlidePenalty": args.small_drift_penalty,
         "idleNitroPenalty": args.idle_nitro_penalty,
+        "heldGaugePenalty": args.held_gauge_penalty,
         "flyingPet": args.flying_pet,
         "wallEndSpeedLossKmh": args.wall_end,
         "nitroCancelPenalty": args.nitro_cancel_penalty,
@@ -211,7 +222,7 @@ SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftRew
                 "nitroCancelPenalty", "driftStartCost", "driftRepressCost", "driftWidthReward",
                 "firstGaugeReward", "firstNitroReward", "straightDriftStartCost", "smallSlidePenalty",
                 "idleNitroPenalty", "straightMarkPenalty", "straightEmptyMarkPenalty",
-                "straightSpeedReward")
+                "straightSpeedReward", "dragDriftReward", "heldGaugePenalty")
 
 
 def shaping_scale(anneal: list[float] | None, fraction: float) -> float:
@@ -325,6 +336,9 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         "straightNitroMarkSecPerEpisode": round(total("straightNitroMarkTicks") * 0.032 / n, 2) if n else None,
         "straightCleanBoostShare": ratio(total("straightCleanBoostTicks"), total("straightNitroBoostTicks")),
         "straightFastSecPerEpisode": round(total("straightFastTicks") * 0.032 / n, 2) if n else None,
+        "heldGaugeSecPerEpisode": round(total("heldGaugeTicks") * 0.032 / n, 2) if n else None,
+        "dragDriftSecPerEpisode": round(total("dragDriftTicks") * 0.032 / n, 2) if n else None,
+        "dragDriftsPerEpisode": round(total("dragDrifts") / n, 2) if n else None,
         "straightCleanBoostKmh": ratio(total("straightCleanBoostSpeedSum"), total("straightCleanBoostTicks")),
         "idleNitroSecPerEpisode": round(total("idleNitroTicks") * 0.032 / n, 2) if n else None,
         "idleNitroFireableSecPerEpisode": round(total("idleNitroFireableTicks") * 0.032 / n, 2) if n else None,
@@ -523,6 +537,8 @@ def skill_line(skill: dict[str, Any] | None, start_seconds: float = 5.0) -> str:
             f"（兩格滿 {skill.get('straightNitroMarkSecPerEpisode', '—')} s）"
             f"  直線噴射不甩 {pct(skill.get('straightCleanBoostShare'))}"
             f"  超過 280 {skill.get('straightFastSecPerEpisode', '—')} s"
+            f"  高速拖飄 {skill.get('dragDriftsPerEpisode', '—')} 段 {skill.get('dragDriftSecPerEpisode', '—')} s"
+            f"  氣卡在甩尾 {skill.get('heldGaugeSecPerEpisode', '—')} s"
             f"  起步 {start_seconds:g} 秒 {skill.get('startProgressM', '—')} m")
 
 

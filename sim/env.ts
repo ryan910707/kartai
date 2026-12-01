@@ -112,6 +112,15 @@ export interface EnvConfig {
   straightSpeedReward: number;
   straightFastKmh: number;
   /**
+   * 拖飄: metres per second in a corner with tire marks above dragDriftKmh,
+   * paid once that has held for dragDriftMinS without a break (a tapped small
+   * drift restarts the clock). Corners only, so a straight in a nitro does not
+   * turn back into one long drift (0 = off).
+   */
+  dragDriftReward: number;
+  dragDriftKmh: number;
+  dragDriftMinS: number;
+  /**
    * Metres per drift started on a straight without a full stock (斷位 territory).
    * A drift must charge enough gauge to pay for itself: with gaugeReward 30 and
    * a cost of 3, a slide that charges under 0.1 gauge loses reward.
@@ -125,6 +134,13 @@ export interface EnvConfig {
    * after a big drift, where a nitro press is refused): fire it at once.
    */
   idleNitroPenalty: number;
+  /**
+   * Metres per second with no nitro running and none in stock while the drift
+   * in progress already holds a full gauge (committed + pending ≥ max): the
+   * gauge only commits when the drift ends, so end it and fire. No dragDriftReward
+   * is paid meanwhile. F14 kept dragging with an empty slot (user, 2026-12-01).
+   */
+  heldGaugePenalty: number;
   /** End the episode on a wall hit that costs at least this much speed in one step (km/h; 0 = off). Training only. */
   wallEndSpeedLossKmh: number;
   /** Metres deducted each time releasing ↑ cancels a running nitro (0 = off). */
@@ -192,9 +208,13 @@ export const DEFAULT_ENV: EnvConfig = {
   straightEmptyMarkPenalty: 0,
   straightSpeedReward: 0,
   straightFastKmh: 280,
+  dragDriftReward: 0,
+  dragDriftKmh: 275,
+  dragDriftMinS: 0.5,
   straightDriftStartCost: 0,
   smallSlidePenalty: 0,
   idleNitroPenalty: 0,
+  heldGaugePenalty: 0,
   wallEndSpeedLossKmh: 0,
   nitroCancelPenalty: 0,
   driftStartCost: 0,
@@ -378,6 +398,11 @@ export interface SkillStats {
   straightCleanBoostSpeedSum: number;
   /** Ticks after GO above straightFastKmh (anywhere). */
   straightFastTicks: number;
+  /** Ticks after GO with a full gauge held in the drift, no nitro running and none in stock. */
+  heldGaugeTicks: number;
+  /** 拖飄 ticks paid by dragDriftReward, and the spans that reached dragDriftMinS. */
+  dragDriftTicks: number;
+  dragDrifts: number;
   /** How drifts ended: counter-steer (最佳化), counter-drift (反胎), released, wall. */
   driftEndCounterSteer: number;
   driftEndCounterDrift: number;
@@ -398,7 +423,7 @@ const freshSkill = (): SkillStats => ({
   drifts: 0, driftTicks: 0, driftWidthSum: 0, driftRepresses: 0, slides: 0, smallSlides: 0,
   bigStraightSlides: 0, straightSlideGauge: 0, idleNitroTicks: 0, idleNitroFireableTicks: 0, finishStock: -1, last500Ms: -1,
   straightMiniBoosts: 0, straightMarkTicks: 0, straightNitroMarkTicks: 0,
-  straightNitroBoostTicks: 0, straightCleanBoostTicks: 0, straightCleanBoostSpeedSum: 0, straightFastTicks: 0, driftEndCounterSteer: 0,
+  straightNitroBoostTicks: 0, straightCleanBoostTicks: 0, straightCleanBoostSpeedSum: 0, straightFastTicks: 0, dragDriftTicks: 0, dragDrifts: 0, heldGaugeTicks: 0, driftEndCounterSteer: 0,
   driftEndCounterDrift: 0, driftEndRelease: 0, driftEndWall: 0, cornerSpeedKeptSum: 0,
   startBoost: 0, firstNitroMs: -1, startProgress: -1,
 });
@@ -497,6 +522,8 @@ export class KartEnv {
   private stepNitroCancels = 0;
   /** raceTicks at the last nitro cancel (-1e9 = none). */
   private lastNitroCancelTick = -1e9;
+  /** Consecutive ticks in a corner with tire marks above dragDriftKmh. */
+  private dragRun = 0;
   private stepRepresses = 0;
 
   constructor(readonly track: TrackBundle, config: Partial<EnvConfig> = {}) {
@@ -581,6 +608,7 @@ export class KartEnv {
     this.cornerEntrySpeed = 0;
     this.skill = freshSkill();
     this.lastNitroCancelTick = -1e9;
+    this.dragRun = 0;
     this.recordTrace();
     // The early countdown: no input matters, so it runs here with no keys held.
     if (this.official && this.config.scriptedStart) this.runScriptedStart();
@@ -669,6 +697,22 @@ export class KartEnv {
     this.lastPending = runtime.pendingGauge;
     if (this.msToGo <= 0) {
       if (this.trackSlide(context)) reward -= cfg.smallSlidePenalty;
+      const rt = this.kart.runtime;
+      const heldGauge = !inNitro && rt.speedSlots[0] !== 6 && rt.pendingGauge > 0
+        && rt.committedGauge + rt.pendingGauge >= this.kart.tuning.driftMaxGauge;
+      if (heldGauge) {
+        this.skill.heldGaugeTicks += 1;
+        reward -= cfg.heldGaugePenalty * cfg.tickMs / 1000;
+      }
+      const dragging = context === "corner" && this.kart.state.drifting === true
+        && this.kart.displaySpeedKmh() > cfg.dragDriftKmh;
+      this.dragRun = dragging ? this.dragRun + 1 : 0;
+      const dragMinTicks = Math.max(1, Math.round(cfg.dragDriftMinS * 1000 / cfg.tickMs));
+      if (this.dragRun === dragMinTicks) this.skill.dragDrifts += 1;
+      if (this.dragRun > dragMinTicks && !(cfg.heldGaugePenalty > 0 && heldGauge)) {
+        this.skill.dragDriftTicks += 1;
+        reward += cfg.dragDriftReward * cfg.tickMs / 1000;
+      }
       // Anywhere, corners too: a drag drift (拖飄) through a corner can top it as well.
       if (this.kart.displaySpeedKmh() > cfg.straightFastKmh) {
         this.skill.straightFastTicks += 1;
