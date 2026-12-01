@@ -86,6 +86,12 @@ export interface EnvConfig {
    */
   miniBoostNoStockOnly: boolean;
   /**
+   * No miniBoostReward for a 小噴 made during a nitro or within
+   * MINI_BOOST_CANCEL_TICKS of cancelling one (lifting ↑ in a nitro cancels it,
+   * and a 小噴 needs ↑ lifted). F11b cancelled 21 nitros a race for +10 − 5.
+   */
+  miniBoostNoNitro: boolean;
+  /**
    * Metres per second of tire marks on a straight where drifting is useless
    * (both slots full, or the endgame: context "straight-nitro"). Per second,
    * not per start: F7 kept one drift going for 93% of the race (0 = off).
@@ -181,6 +187,7 @@ export const DEFAULT_ENV: EnvConfig = {
   charger: false,
   miniBoostFirstGaugeOnly: false,
   miniBoostNoStockOnly: false,
+  miniBoostNoNitro: false,
   straightMarkPenalty: 0,
   straightEmptyMarkPenalty: 0,
   straightSpeedReward: 0,
@@ -233,6 +240,8 @@ const CORNER_LEAD_IN_M = 10;   // default of EnvConfig.cornerLeadInMeters
 /** firstGaugeReward falls to 0 for a first gauge this many seconds after GO. */
 export const FIRST_GAUGE_HORIZON_S = 12;
 /** A slide (tire-mark span) that charged less than this many gauges is a small drift (小甩尾). */
+/** A 小噴 this many ticks (0.64 s) after a nitro cancel counts as made out of that nitro. */
+export const MINI_BOOST_CANCEL_TICKS = 20;
 export const SMALL_DRIFT_GAUGE = 0.15;
 /** A slide that started off a corner and charged at least this many gauges is a 斷位. */
 export const BIG_DRIFT_GAUGE = 0.5;
@@ -486,6 +495,8 @@ export class KartEnv {
   private cornerEntrySpeed = 0;
   /** Per-step results the reward needs (set in advance()). */
   private stepNitroCancels = 0;
+  /** raceTicks at the last nitro cancel (-1e9 = none). */
+  private lastNitroCancelTick = -1e9;
   private stepRepresses = 0;
 
   constructor(readonly track: TrackBundle, config: Partial<EnvConfig> = {}) {
@@ -569,6 +580,7 @@ export class KartEnv {
     this.pendingRelease = undefined;
     this.cornerEntrySpeed = 0;
     this.skill = freshSkill();
+    this.lastNitroCancelTick = -1e9;
     this.recordTrace();
     // The early countdown: no input matters, so it runs here with no keys held.
     if (this.official && this.config.scriptedStart) this.runScriptedStart();
@@ -596,6 +608,7 @@ export class KartEnv {
         !isNitroState(runtime.physicsState)) {
         this.skill.nitroCancels += 1;
         this.stepNitroCancels = 1;
+        this.lastNitroCancelTick = this.skill.raceTicks;
       }
     });
     this.lastAction = action;
@@ -625,6 +638,7 @@ export class KartEnv {
     const hadFirstFill = this.skill.firstFillMs >= 0;
     const hadFirstNitro = this.skill.firstNitroMs >= 0;
     const stockBefore = this.kart.runtime.speedSlots[0] === 6;
+    const nitroAtStart = isNitroState(this.kart.runtime.physicsState);
     const stepResult = this.advance(action);
     const route = stepResult.route;
 
@@ -692,7 +706,9 @@ export class KartEnv {
     // No 小噴 reward on a straight with both slots full (or in the endgame): no drifting there at all.
     // stockBefore: slot 0 before this step (a 小噴 can come from the same press that would have fired it).
     if (!(cfg.miniBoostFirstGaugeOnly && hadFirstFill) && !(cfg.gaugeRewardContext && context === "straight-nitro")
-      && !(cfg.miniBoostNoStockOnly && (stockBefore || this.kart.runtime.speedSlots[0] === 6)))
+      && !(cfg.miniBoostNoStockOnly && (stockBefore || this.kart.runtime.speedSlots[0] === 6))
+      && !(cfg.miniBoostNoNitro && (nitroAtStart || inNitro
+        || this.skill.raceTicks - this.lastNitroCancelTick <= MINI_BOOST_CANCEL_TICKS)))
       reward += cfg.miniBoostReward * miniBoosts;
     if (inNitro) reward += cfg.nitroReward * cfg.tickMs / 1000;
     reward += cfg.cornerDriftReward * this.trackSkill(route, inNitro, context);

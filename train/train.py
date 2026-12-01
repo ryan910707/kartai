@@ -56,7 +56,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--wall-penalty", type=float, default=0.4)
     p.add_argument("--gauge-reward", type=float, default=30.0,
                    help="集滿一管算幾公尺（0 = 關；2026-11-30 起 100 → 30；F4 試過 5，氮氣覆蓋掉到 75%，F5 改回 30）")
-    p.add_argument("--mini-boost-reward", type=float, default=10.0, help="每次小噴加幾公尺（2026-12-01 起 5 → 10）")
+    p.add_argument("--mini-boost-reward", type=float, default=1.0,
+                   help="每次小噴加幾公尺（F12 起 10 → 1：甩尾後的窗口裡重複按 ↑ 能連續觸發小噴，AI 拿來刷分；保留一點點）")
     p.add_argument("--mini-boost-first-gauge-only", action=argparse.BooleanOptionalAction, default=False,
                    help="小噴獎勵只在第一管之前給（F5 起預設全程都給，獎勵斷位 + 小噴；兩格滿的直線和終盤不給）")
     p.add_argument("--mini-boost-no-stock-only", action=argparse.BooleanOptionalAction, default=True,
@@ -68,6 +69,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--straight-speed-reward", type=float, default=0.0,
                    help="時速超過 --straight-fast-kmh 時每秒加幾公尺，彎道也算（拖飄過彎也會超過）（0 = 關；F11 試 10）")
     p.add_argument("--straight-fast-kmh", type=float, default=280.0, help="直線高速獎勵的門檻時速")
+    p.add_argument("--mini-boost-no-nitro", action=argparse.BooleanOptionalAction, default=True,
+                   help="噴氮氣中、或剛取消氮氣後 0.64 秒內的小噴不給獎勵（F12 起；F11b 每場放 ↑ 中斷氮氣 21 次去做小噴）")
     p.add_argument("--small-drift-penalty", type=float, default=8.0,
                    help="直線上一段胎痕結束時集氣不到 0.15 管（小甩尾），扣幾公尺（0 = 關；F6 起）")
     p.add_argument("--idle-nitro-penalty", type=float, default=10.0,
@@ -79,7 +82,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         "擦一下的小甩尾就虧（0 = 關）")
     p.add_argument("--wall-end", type=float, default=15.0,
                    help="訓練局撞牆一步掉速 ≥ 幾 km/h 就結束這一局（0 = 關；正式計時永遠跑完）")
-    p.add_argument("--nitro-cancel-penalty", type=float, default=5.0, help="噴射中放開 ↑ 取消噴射，每次扣幾公尺")
+    p.add_argument("--nitro-cancel-penalty", type=float, default=15.0,
+                   help="噴射中放開 ↑ 取消噴射，每次扣幾公尺（F12 起 5 → 15）")
     # Drift quality
     p.add_argument("--drift-start-cost", type=float, default=0.0, help="每開始一次甩尾扣幾公尺（0.5 → 0.2，F6 起 0：小甩尾改由 --small-drift-penalty 處理）")
     p.add_argument("--drift-repress-cost", type=float, default=1.0, help="甩尾中重按甩尾鍵，每次扣幾公尺")
@@ -171,6 +175,7 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "practiceSpeedKmh": args.practice_speed,
         "miniBoostFirstGaugeOnly": args.mini_boost_first_gauge_only,
         "miniBoostNoStockOnly": args.mini_boost_no_stock_only,
+        "miniBoostNoNitro": args.mini_boost_no_nitro,
         "straightMarkPenalty": args.straight_mark_penalty,
         "straightEmptyMarkPenalty": args.straight_empty_mark_penalty,
         "straightSpeedReward": args.straight_speed_reward,

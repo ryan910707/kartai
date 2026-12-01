@@ -43,7 +43,7 @@
 ## 常用指令（在 `kartai/` 執行）
 
 ```sh
-npm test                                   # Node 測試（79 個）
+npm test                                   # Node 測試（80 個）
 poetry run pytest -q                       # Python 測試
 poetry run python dashboard/server.py      # 控制面板 http://127.0.0.1:8790
 poetry run python train/train.py --name F3 --hours 0.5 --init-from runs/<上一組>/best.zip --official-start 1 --shaping-anneal 0.5 0.9
@@ -64,10 +64,12 @@ npm run replay-check -- ../../kartai/runs/<任務>/replays/best.ksv
 | F8 | 技巧獎勵全部 0 | 12 分鐘就退步（斷位、集氣消失），**還不能只看前進距離** |
 | **F9** | 胎痕寬度獎勵 0、手上有氣不給小噴（`--mini-boost-no-stock-only`）、兩格滿的直線按秒扣胎痕（`--straight-mark-penalty 10`） | **最佳 66.94 s、後段中位數 68.79 s，目前最好**；刷小噴停了，但 90% 的時間仍有胎痕 |
 | F10 | F9 ＋沒滿兩格的直線每秒扣 3 m（`--straight-empty-mark-penalty 3`） | 沒效果（胎痕 93%、中位數 69.6 s） |
-| F11 | F9 ＋時速超過 280 每秒 +10 m（`--straight-speed-reward 10`，任何地方都算） | 只跑 9 分鐘就暫停（換到 Windows），最佳 67.80 s，還沒結論 |
+| F11 / F11b | F9 ＋時速超過 280 每秒 +10 m（`--straight-speed-reward 10`，任何地方都算） | **最佳 66.82 s（目前紀錄）**，學會拖飄過彎超過 280；但越練越差（中位數 68.7 → 70.9 s）：放開 ↑ 中斷氮氣去做小噴（每場 0.8 → 21 次），小噴 +10 − 取消 5 = 淨賺 |
+| F12c | F11b ＋小噴 10 → 1、噴氮氣中（或中斷後 0.64 秒內）的小噴不給（`--mini-boost-no-nitro`）、取消氮氣扣 5 → 15 | 2026-12-01 19:30 開跑 |
 
 重要發現（2026-12-01）：
 - AI 幾乎全程甩尾（胎痕 90%+），噴氮氣時連續不甩最多 0.4 秒，所以從沒開到 280 以上（每場約 1 秒）。使用者實測直線噴氮氣不甩、拖飄過彎都能超過 280。
+- 網頁版物理的 bug：甩尾後的小噴窗口裡重複按 ↑ 能連續觸發好幾次小噴（真實遊戲一次）。還沒修（步進程式訓練和回放共用），所以小噴獎勵只留 1。
 - 氮氣只在 physicsState 0 或 18 時能開；大角度甩尾後有 0.5 秒（狀態 2）按不出來；氮氣是按下那一刻觸發，按住沒用。
 - 訓練速度：一輪 53% 收集、37% 更新、9% 正式計時；更新用 4 執行緒（`--update-threads`）；8×8 worker 比 16×4 快；Mac 長時間跑會從約 8,700 步/秒掉到約 6,500。
 

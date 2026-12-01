@@ -215,6 +215,37 @@ test("小噴：miniBoostNoStockOnly 時手上有氣不給小噴獎勵，沒氣�
   assert.ok(Math.abs(run(false) - 10) < 1e-9, "沒氣：加 10");
 });
 
+test("小噴：miniBoostNoNitro 時，放開 ↑ 中斷氮氣做出的小噴不給獎勵；沒噴氮氣時照給", () => {
+  const run = (nitro: boolean) => {
+    const env = new KartEnv(track, { miniBoostReward: 10, miniBoostNoStockOnly: true, miniBoostNoNitro: true });
+    env.reset({ official: true });
+    const results = [];
+    for (let i = 0; i < 90; i++) results.push(env.step(THROTTLE));
+    if (nitro) {
+      env.kart.runtime.speedSlots[0] = 6;
+      results.push(env.step({ ...THROTTLE, boost: 1 }));
+      assert.ok([3, 4, 10].includes(env.kart.runtime.physicsState), "nitro running");
+    }
+    for (let i = 0; i < 20; i++) results.push(env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }));
+    let phase: "wait" | "lift" | "pressed" = "wait";
+    for (let i = 0; i < 60; i++) {
+      let throttle = 1;
+      if (phase === "wait" && env.kart.runtime.driftLifecycleB50 > 0) { phase = "lift"; throttle = 0; }
+      else if (phase === "lift") phase = "pressed";
+      results.push(env.step({ steer: 0, throttle, drift: 0, boost: 0 }));
+    }
+    const index = results.findIndex(r => r.info.miniBoosts > 0);
+    assert.ok(index > 0, "要觸發小噴");
+    const r = results[index]!;
+    assert.ok(!r.info.wallHit);
+    return { bonus: r.reward - (r.info.progress - results[index - 1]!.info.progress), cancels: (env as any).skill.nitroCancels };
+  };
+  const plain = run(false);
+  assert.ok(Math.abs(plain.bonus - 10) < 1e-9, `沒噴氮氣：+10，實際 ${plain.bonus}`);
+  const fromNitro = run(true);
+  assert.ok(Math.abs(fromNitro.bonus) < 1e-9, `噴氮氣中：不加分，實際 ${fromNitro.bonus}（取消 ${fromNitro.cancels} 次）`);
+});
+
 test("輸入：同時按方向和漂移會觸發 drift-start，再按油門送出 forward-down", () => {
   const env = new KartEnv(track);
   env.reset({ official: true });
