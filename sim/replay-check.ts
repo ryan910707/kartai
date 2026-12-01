@@ -31,7 +31,7 @@ export async function rerunKeyLog(track: TrackBundle, log: KartaiKeyLog): Promis
     frameMs: 32, tickMs: log.dt, laps: track.laps,
   };
   const kart = createKart({ kartId: sim.kartId, speedClass: sim.speedClass, engineGrade: sim.engineGrade,
-    visual: sim.visual, collision: sim.collision }, { charger: sim.charger });
+    visual: sim.visual, collision: sim.collision, flyingPet: sim.flyingPet }, { charger: sim.charger });
   kart.cancelControls();
   kart.resetFromRouteFrame(track.start);
   track.world.resetRouteState(kart, kart.body.position);

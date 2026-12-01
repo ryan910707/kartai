@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadTrack } from "../load-track.ts";
 import { KartEnv, FIRST_GAUGE_HORIZON_S } from "../env.ts";
+import { resolveKartConfig } from "../kart.ts";
 import { scriptedAction } from "../scripted-driver.ts";
 import type { KartAction } from "../input-bridge.ts";
 
@@ -129,6 +130,100 @@ test("第一管獎勵：越早集滿越多，第一次噴氮另外加分", () =>
   assert.ok(Math.abs(fire.reward - fireRef.reward - fireExpected) < 1e-6);
 });
 
+test("第一管獎勵的衰減時間可以設定（firstGaugeHorizonS）", () => {
+  const horizon = 6;
+  const env = new KartEnv(track, { firstGaugeReward: 40, firstGaugeHorizonS: horizon, wallPenalty: 0 });
+  launch(env, 60);
+  const t = env.raceTimeMs;
+  env.kart.runtime.committedGauge = env.kart.tuning.driftMaxGauge;
+  const ref = new KartEnv(track, { wallPenalty: 0 });
+  launch(ref, 60);
+  ref.kart.runtime.committedGauge = ref.kart.tuning.driftMaxGauge;
+  const fill = env.step(THROTTLE), fillRef = ref.step(THROTTLE);
+  const expected = 40 * Math.max(0, 1 - (t + 32) / 1000 / horizon);
+  assert.ok(expected > 0);
+  assert.ok(Math.abs(fill.reward - fillRef.reward - expected) < 1e-6, `${fill.reward - fillRef.reward} vs ${expected}`);
+});
+
+/** On the start straight: a drift held for `hold` steps, then `after` steps of throttle; total reward. */
+function straightDrift(cfg: object, hold: number, after = 30) {
+  const env = new KartEnv(track, { wallPenalty: 0, gaugeReward: 30, gaugeRewardLive: true, gaugeRewardContext: true, ...cfg });
+  launch(env, 40);
+  let total = 0;
+  for (let i = 0; i < hold; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+  for (let i = 0; i < after; i++) total += env.step(THROTTLE).reward;
+  return { env, total, skill: (env as any).skill };
+}
+
+test("甩尾長度看胎痕（state.drifting），不是按鍵：點一下甩尾鍵，胎痕持續更久", () => {
+  const { skill } = straightDrift({}, 3);
+  assert.equal(skill.drifts, 1);
+  assert.equal(skill.slides, 1, "一段胎痕");
+  assert.ok(skill.driftTicks > 3, `胎痕 ${skill.driftTicks} 步，按鍵只有 3 步`);
+  assert.equal(skill.smallSlides + (skill.straightSlideGauge >= 0.15 ? 1 : 0), 1, "依集氣量分成小甩尾或不是");
+  assert.ok(skill.straightSlideGauge > 0);
+});
+
+test("直線（沒滿兩格）每開始一次甩尾扣 straightDriftStartCost", () => {
+  const cost = straightDrift({ straightDriftStartCost: 3 }, 3), ref = straightDrift({}, 3);
+  assert.equal(cost.skill.straightEmptyDriftStarts, 1);
+  assert.ok(Math.abs(ref.total - cost.total - 3) < 1e-6, `${ref.total - cost.total}`);
+});
+
+test("直線小甩尾：胎痕結束時集氣不到 0.15 管扣 smallSlidePenalty", () => {
+  const pen = straightDrift({ smallSlidePenalty: 8 }, 1), ref = straightDrift({}, 1);
+  assert.equal(ref.skill.slides, 1);
+  const small = ref.skill.smallSlides;
+  assert.ok(Math.abs(ref.total - pen.total - 8 * small) < 1e-6, `${ref.total - pen.total} vs ${8 * small}`);
+});
+
+test("有氣沒噴：每秒扣 idleNitroPenalty，並計時", () => {
+  const env = new KartEnv(track, { wallPenalty: 0, idleNitroPenalty: 10 });
+  const ref = new KartEnv(track, { wallPenalty: 0 });
+  launch(env, 40); launch(ref, 40);
+  env.kart.runtime.speedSlots[0] = 6; ref.kart.runtime.speedSlots[0] = 6;
+  const a = env.step(THROTTLE), b = ref.step(THROTTLE);
+  assert.ok(Math.abs(b.reward - a.reward - 10 * 0.032) < 1e-6, `${b.reward - a.reward}`);
+  assert.equal((env as any).skill.idleNitroTicks, 1);
+  assert.equal((env as any).skill.idleNitroFireableTicks, 1);
+  env.step({ ...THROTTLE, boost: 1 });
+  const c = env.step(THROTTLE);
+  assert.equal((env as any).skill.idleNitroTicks, 1, "噴了之後不再計");
+  assert.ok(c.reward > 0);
+});
+
+test("飛寵 dragon：起步加速 = 規格基準 + 1300，起步更快，回放設定帶著飛寵", async () => {
+  const plain = await resolveKartConfig(1587), pet = await resolveKartConfig(1587, 7, "dragon");
+  assert.equal(plain.flyingPet, undefined);
+  assert.equal(pet.flyingPet!.startForwardAccelItem, 3604);
+  assert.ok(Math.abs(pet.flyingPet!.startForwardAccelSpeed - 5255.5557) < 1e-3);
+  const dist = (kart: any) => {
+    const env = new KartEnv(track, { kart, wallPenalty: 0, scriptedStart: true });
+    env.reset({ official: true });
+    while (env.raceTimeMs < 1000) env.step(THROTTLE);
+    return { d: (env as any).progress, sim: env.replaySimConfig() };
+  };
+  const a = dist(plain), b = dist(pet);
+  assert.ok(b.d > a.d + 5, `飛寵 ${b.d} vs 無寵 ${a.d}`);
+  assert.equal(b.sim.flyingPet?.folder, "dragon");
+  assert.equal(a.sim.flyingPet, undefined);
+});
+
+test("終點指標：衝線時剩幾格氣、最後 500 m 花幾秒", () => {
+  const env = new KartEnv(track, { wallPenalty: 0 });
+  env.reset({ official: true });
+  let r;
+  do r = env.step(scriptedAction(env));
+  while (!r.terminated && !r.truncated);
+  const skill = (env as any).skill;
+  if (r.info.endReason === "finished") {
+    assert.ok(skill.finishStock >= 0 && skill.finishStock <= 2);
+    assert.ok(skill.last500Ms > 3000 && skill.last500Ms < 30000, `${skill.last500Ms}`);
+  } else {
+    assert.equal(skill.finishStock, -1);
+  }
+});
+
 test("甩尾中重按甩尾鍵：計數並扣分", () => {
   const cfg = { driftRepressCost: 1, wallPenalty: 0 };
   const env = new KartEnv(track, cfg);
@@ -230,4 +325,66 @@ test("直線規則看兩格：只有一格存氣時直線斷位照給集氣獎�
   launch(old, 30);
   old.kart.runtime.speedSlots[0] = 6;
   assert.equal((old as any).driveContext(old.world.getRouteState(old.kart)), "straight-nitro");
+});
+
+test("直線兩格都滿：每秒有胎痕扣 straightMarkPenalty（按秒，不按次數），並計時", () => {
+  const run = (straightMarkPenalty: number) => {
+    const env = new KartEnv(track, { wallPenalty: 0, straightRuleBothSlots: true, straightMarkPenalty });
+    launch(env, 40);
+    env.kart.runtime.speedSlots[0] = 6; env.kart.runtime.speedSlots[1] = 6;
+    let total = 0;
+    for (let i = 0; i < 8; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+    for (let i = 0; i < 20; i++) total += env.step(THROTTLE).reward;
+    return { total, skill: (env as any).skill };
+  };
+  const pen = run(10), ref = run(0);
+  const ticks = ref.skill.straightNitroMarkTicks;
+  assert.ok(ticks > 8, `胎痕 ${ticks} 步`);
+  assert.equal(ref.skill.straightMarkTicks, ticks, "這段直線全在兩格滿的情況");
+  assert.ok(Math.abs(ref.total - pen.total - 10 * 0.032 * ticks) < 1e-6, `${ref.total - pen.total}`);
+});
+
+test("直線噴射：記錄噴射中有沒有胎痕和不甩時的時速", () => {
+  const env = new KartEnv(track, { wallPenalty: 0 });
+  launch(env, 60);
+  env.kart.runtime.speedSlots[0] = 6;
+  env.step({ ...THROTTLE, boost: 1 });
+  assert.equal(env.kart.runtime.physicsState, 3, "nitro running");
+  for (let i = 0; i < 20; i++) env.step(THROTTLE);
+  const s = (env as any).skill;
+  assert.ok(s.straightNitroBoostTicks > 10, `${s.straightNitroBoostTicks}`);
+  assert.equal(s.straightCleanBoostTicks, s.straightNitroBoostTicks, "沒甩尾");
+  assert.ok(s.straightCleanBoostSpeedSum / s.straightCleanBoostTicks > 150);
+});
+
+test("直線沒滿兩格：每秒有胎痕扣 straightEmptyMarkPenalty", () => {
+  const run = (straightEmptyMarkPenalty: number) => {
+    const env = new KartEnv(track, { wallPenalty: 0, straightRuleBothSlots: true, straightEmptyMarkPenalty });
+    launch(env, 40);
+    let total = 0;
+    for (let i = 0; i < 8; i++) total += env.step({ steer: 1, throttle: 1, drift: 1, boost: 0 }).reward;
+    for (let i = 0; i < 20; i++) total += env.step(THROTTLE).reward;
+    return { total, skill: (env as any).skill };
+  };
+  const pen = run(3), ref = run(0);
+  const ticks = ref.skill.straightMarkTicks - ref.skill.straightNitroMarkTicks;
+  assert.ok(ticks > 8, `胎痕 ${ticks} 步`);
+  assert.ok(Math.abs(ref.total - pen.total - 3 * 0.032 * ticks) < 1e-6, `${ref.total - pen.total}`);
+});
+
+test("直線高速：時速超過門檻時每秒加 straightSpeedReward，並計時", () => {
+  const run = (straightSpeedReward: number) => {
+    // Threshold low enough that the throttle-only kart passes it on the first straight.
+    const env = new KartEnv(track, { wallPenalty: 0, straightSpeedReward, straightFastKmh: 150 });
+    launch(env, 60);
+    let total = 0;
+    for (let i = 0; i < 10; i++) total += env.step(THROTTLE).reward;
+    return { total, skill: (env as any).skill };
+  };
+  const on = run(10), off = run(0);
+  const ticks = off.skill.straightFastTicks;
+  assert.ok(ticks >= 10, `${ticks}`);
+  assert.equal(on.skill.straightFastTicks, ticks);
+  // launch() also crosses the threshold before the measured steps; compare the whole episode's count.
+  assert.ok(Math.abs(on.total - off.total - 10 * 0.032 * 10) < 1e-6, `${on.total - off.total}`);
 });

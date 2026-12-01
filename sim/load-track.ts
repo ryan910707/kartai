@@ -55,7 +55,7 @@ function archiveIndexes(): Promise<any> {
   })();
 }
 
-async function readArchiveFile(archiveName: string, fileName: string): Promise<Uint8Array> {
+export async function readArchiveFile(archiveName: string, fileName: string): Promise<Uint8Array> {
   const index = (await archiveIndexes()).rho.find((entry: any) => entry.name === archiveName);
   if (!index) throw new Error(`資源索引裡找不到 ${archiveName}`);
   const bytes = new Uint8Array(await readFile(path.join(MIRROR_DIR, "p3553", archiveName)));

@@ -24,12 +24,15 @@ export interface KartResources {
   folder: string;
   engineGrade: number;
   visual: KartVisual;
+  /** param.xml StartForwardAccelFactorItem / …Speed (0 when absent): the base of a flying pet's start acceleration. */
+  startAccelFactorItem: number;
+  startAccelFactorSpeed: number;
 }
 
 let index: any;
 const readers = new Map<string, any>();
 
-function archiveIndex(): any {
+export function archiveIndex(): any {
   return index ??= JSON.parse(
     inflateSync(readFileSync(path.join(MIRROR_DIR, "__p3553/archive-index"))).toString("utf8"),
     (_key, value) => value && typeof value === "object" && typeof value.$u8 === "string"
@@ -67,7 +70,7 @@ function dataPack(name: string): any {
 }
 
 /** Find a file in any DataPack by its virtual path. */
-async function readVirtual(virtualPath: string): Promise<Uint8Array | undefined> {
+export async function readVirtual(virtualPath: string): Promise<Uint8Array | undefined> {
   for (const group of archiveIndex().rho5) {
     const reader = dataPack(group.name.toLowerCase());
     const record = reader.files.find((f: any) => f.path.toLowerCase() === virtualPath.toLowerCase());
@@ -116,7 +119,10 @@ const CACHE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), ".cach
 /** Kart settings, cached in sim/.cache so training workers never open the packs. */
 export async function loadKartResources(kartId: number): Promise<KartResources> {
   const cacheFile = path.join(CACHE_DIR, `kart-${kartId}.json`);
-  if (existsSync(cacheFile)) return JSON.parse(readFileSync(cacheFile, "utf8"));
+  if (existsSync(cacheFile)) {
+    const cached = JSON.parse(readFileSync(cacheFile, "utf8"));
+    if (cached.startAccelFactorItem !== undefined) return cached;   // older caches lack the start factors
+  }
   const resources = await readKartResources(kartId);
   mkdirSync(CACHE_DIR, { recursive: true });
   writeFileSync(cacheFile, JSON.stringify(resources, null, 2));
@@ -144,6 +150,8 @@ async function readKartResources(kartId: number): Promise<KartResources> {
   return {
     kartId, folder,
     engineGrade: row?.engineGrade ?? 0,
+    startAccelFactorItem: Math.fround(number("StartForwardAccelFactorItem", 0)),
+    startAccelFactorSpeed: Math.fround(number("StartForwardAccelFactorSpeed", 0)),
     visual: {
       transformTime: Math.trunc(number("TransformTime", 0)),
       autoChargeLowSpeed: Math.fround(number("autoChargeLowSpeed", 999999)),

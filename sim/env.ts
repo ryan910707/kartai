@@ -80,6 +80,45 @@ export interface EnvConfig {
   charger: boolean;
   /** Pay miniBoostReward only before the first gauge fill (小噴 matters only then). */
   miniBoostFirstGaugeOnly: boolean;
+  /**
+   * Pay miniBoostReward only with no nitro in stock: with one in hand it should
+   * be fired, not traded for a 小噴 (F7 kept nitros to farm 小噴, 2026-12-01).
+   */
+  miniBoostNoStockOnly: boolean;
+  /**
+   * Metres per second of tire marks on a straight where drifting is useless
+   * (both slots full, or the endgame: context "straight-nitro"). Per second,
+   * not per start: F7 kept one drift going for 93% of the race (0 = off).
+   */
+  straightMarkPenalty: number;
+  /**
+   * Metres per second of tire marks on a straight where a 斷位 can pay
+   * ("straight-empty"). Small, so a drift that charges well (0.7 gauge × 30 =
+   * 21 m) still pays and a long drag that charges little does not (0 = off).
+   */
+  straightEmptyMarkPenalty: number;
+  /**
+   * Metres per second above straightFastKmh, anywhere after GO (the name is
+   * historical: a drag drift through a corner tops 280 km/h too). A nitro on a
+   * straight without drifting passes 280 (the user, 2026-12-01); the F7/F9
+   * best races spent about 1 s above it (0 = off).
+   */
+  straightSpeedReward: number;
+  straightFastKmh: number;
+  /**
+   * Metres per drift started on a straight without a full stock (斷位 territory).
+   * A drift must charge enough gauge to pay for itself: with gaugeReward 30 and
+   * a cost of 3, a slide that charges under 0.1 gauge loses reward.
+   */
+  straightDriftStartCost: number;
+  /** Metres when a slide that started off a corner ends having charged < SMALL_DRIFT_GAUGE (小甩尾). */
+  smallSlidePenalty: number;
+  /**
+   * Metres per second with a nitro in stock, none running, and the engine able
+   * to start one (physicsState 0 or 18; e.g. not in the 0.5 s state-2 window
+   * after a big drift, where a nitro press is refused): fire it at once.
+   */
+  idleNitroPenalty: number;
   /** End the episode on a wall hit that costs at least this much speed in one step (km/h; 0 = off). Training only. */
   wallEndSpeedLossKmh: number;
   /** Metres deducted each time releasing ↑ cancels a running nitro (0 = off). */
@@ -93,10 +132,12 @@ export interface EnvConfig {
   /** Probability that a reset is a start drill: the official start, ending startDrillSeconds after GO. */
   startDrillProbability: number;
   startDrillSeconds: number;
-  /** Official-start runs (races and drills): metres for the first gauge fill, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
+  /** Official-start runs (races and drills): metres for the first gauge fill, × max(0, 1 − seconds after GO / firstGaugeHorizonS). */
   firstGaugeReward: number;
-  /** …for firing the first nitro, × max(0, 1 − seconds after GO / FIRST_GAUGE_HORIZON_S). */
+  /** …for firing the first nitro, × max(0, 1 − seconds after GO / firstGaugeHorizonS). */
   firstNitroReward: number;
+  /** Seconds after GO at which firstGaugeReward and firstNitroReward fall to 0 (default FIRST_GAUGE_HORIZON_S). */
+  firstGaugeHorizonS: number;
   /**
    * A corner starts this many metres before its curvature does: good drifts
    * begin 20–60 m early (F2 replay), so a short lead-in missed them (corner
@@ -139,6 +180,14 @@ export const DEFAULT_ENV: EnvConfig = {
   cornerDriftReward: 0,
   charger: false,
   miniBoostFirstGaugeOnly: false,
+  miniBoostNoStockOnly: false,
+  straightMarkPenalty: 0,
+  straightEmptyMarkPenalty: 0,
+  straightSpeedReward: 0,
+  straightFastKmh: 280,
+  straightDriftStartCost: 0,
+  smallSlidePenalty: 0,
+  idleNitroPenalty: 0,
   wallEndSpeedLossKmh: 0,
   nitroCancelPenalty: 0,
   driftStartCost: 0,
@@ -148,6 +197,7 @@ export const DEFAULT_ENV: EnvConfig = {
   startDrillSeconds: 12,
   firstGaugeReward: 0,
   firstNitroReward: 0,
+  firstGaugeHorizonS: 12,
   cornerLeadInMeters: 10,
   cornerStartProbability: 0,
   cornerLeadMeters: 60,
@@ -182,6 +232,10 @@ export const isNitroState = (state: number) => state === 3 || state === 4 || sta
 const CORNER_LEAD_IN_M = 10;   // default of EnvConfig.cornerLeadInMeters
 /** firstGaugeReward falls to 0 for a first gauge this many seconds after GO. */
 export const FIRST_GAUGE_HORIZON_S = 12;
+/** A slide (tire-mark span) that charged less than this many gauges is a small drift (小甩尾). */
+export const SMALL_DRIFT_GAUGE = 0.15;
+/** A slide that started off a corner and charged at least this many gauges is a 斷位. */
+export const BIG_DRIFT_GAUGE = 0.5;
 /** Wall hits in the first second after GO never end an episode. */
 const WALL_END_GRACE_MS = 1000;
 /** A drift released and re-pressed with the opposite arrow within this long is a counter-drift (反胎). */
@@ -281,12 +335,40 @@ export interface SkillStats {
   cornerDriftStarts: number;
   straightNitroDriftStarts: number;
   straightEmptyDriftStarts: number;
-  /** Drifts (activeDrift spans), their total length, and the tire-mark gap (Σ cos slip angle over drifting ticks). */
+  /**
+   * Drifts started (drift key + arrow), then slides: tire-mark spans, the game's
+   * state.drifting (drift key phase, its decay, and any frame with lateral speed
+   * > 1.2 × forward). driftTicks and driftWidthSum (Σ cos slip angle) are over
+   * slide ticks.
+   */
   drifts: number;
   driftTicks: number;
   driftWidthSum: number;
   /** Drift-key presses while already drifting. */
   driftRepresses: number;
+  /** Slides; those that charged < SMALL_DRIFT_GAUGE (小甩尾); off-corner ones that charged ≥ BIG_DRIFT_GAUGE (斷位). */
+  slides: number;
+  smallSlides: number;
+  bigStraightSlides: number;
+  /** Gauges charged by slides that started off a corner. */
+  straightSlideGauge: number;
+  /** Ticks after GO with a nitro in stock and none running; of those, ticks when one could have been started. */
+  idleNitroTicks: number;
+  idleNitroFireableTicks: number;
+  /** Official finish: nitros still in stock at the line (-1 = not finished), race time of the last 500 m (-1). */
+  finishStock: number;
+  last500Ms: number;
+  /** 小噴 off corners (斷位 + 小噴). */
+  straightMiniBoosts: number;
+  /** Ticks after GO with tire marks off a corner; of those, on a "straight-nitro" straight (no reason to drift). */
+  straightMarkTicks: number;
+  straightNitroMarkTicks: number;
+  /** Ticks after GO in a nitro off corners; of those, without tire marks; speed (km/h) summed over the latter. */
+  straightNitroBoostTicks: number;
+  straightCleanBoostTicks: number;
+  straightCleanBoostSpeedSum: number;
+  /** Ticks after GO above straightFastKmh (anywhere). */
+  straightFastTicks: number;
   /** How drifts ended: counter-steer (最佳化), counter-drift (反胎), released, wall. */
   driftEndCounterSteer: number;
   driftEndCounterDrift: number;
@@ -304,7 +386,10 @@ const freshSkill = (): SkillStats => ({
   raceTicks: 0, nitroTicks: 0, ticksAfterFirstFill: 0, nitroTicksAfterFirstFill: 0, firstFillMs: -1,
   wastedFills: 0, cornersPassed: 0, cornersDrifted: 0, boostPresses: 0, rejectedBoostPresses: 0,
   nitroCancels: 0, cornerDriftStarts: 0, straightNitroDriftStarts: 0, straightEmptyDriftStarts: 0,
-  drifts: 0, driftTicks: 0, driftWidthSum: 0, driftRepresses: 0, driftEndCounterSteer: 0,
+  drifts: 0, driftTicks: 0, driftWidthSum: 0, driftRepresses: 0, slides: 0, smallSlides: 0,
+  bigStraightSlides: 0, straightSlideGauge: 0, idleNitroTicks: 0, idleNitroFireableTicks: 0, finishStock: -1, last500Ms: -1,
+  straightMiniBoosts: 0, straightMarkTicks: 0, straightNitroMarkTicks: 0,
+  straightNitroBoostTicks: 0, straightCleanBoostTicks: 0, straightCleanBoostSpeedSum: 0, straightFastTicks: 0, driftEndCounterSteer: 0,
   driftEndCounterDrift: 0, driftEndRelease: 0, driftEndWall: 0, cornerSpeedKeptSum: 0,
   startBoost: 0, firstNitroMs: -1, startProgress: -1,
 });
@@ -385,6 +470,11 @@ export class KartEnv {
   private skill: SkillStats = freshSkill();
   /** pendingGauge after the previous step (drift charge not yet committed). */
   private lastPending = 0;
+  /** The current slide (tire-mark span): where it started and the most gauge it has charged. */
+  private slide: { context: DriveContext; gauge: number } | undefined;
+  private slidePending = 0;
+  /** Race time when the kart passed 500 m before the finish (-1 = not yet). */
+  private last500AtMs = -1;
   private nitroInStockBefore = false;
   /** This episode is a start drill (see EnvConfig.startDrillProbability). */
   private drill = false;
@@ -424,6 +514,7 @@ export class KartEnv {
       kartId: k.kartId, speedClass: k.speedClass, engineGrade: k.engineGrade, visual: { ...k.visual },
       collision: { ...k.collision }, charger: this.config.charger,
       frameMs: this.config.frameMs, tickMs: this.config.tickMs, laps: this.track.laps,
+      ...(k.flyingPet ? { flyingPet: { ...k.flyingPet } } : {}),
     };
   }
 
@@ -465,6 +556,9 @@ export class KartEnv {
     this.progressHistory = [0];
     this.lastGauge = this.kart.runtime.committedGauge;
     this.lastPending = this.kart.runtime.pendingGauge;
+    this.slide = undefined;
+    this.slidePending = this.kart.runtime.pendingGauge;
+    this.last500AtMs = -1;
     this.lastAction = NEUTRAL_ACTION;
     this.animationSlot = 0;
     this.driftMs = 0;
@@ -530,6 +624,7 @@ export class KartEnv {
     const speedBefore = this.kart.displaySpeedKmh();
     const hadFirstFill = this.skill.firstFillMs >= 0;
     const hadFirstNitro = this.skill.firstNitroMs >= 0;
+    const stockBefore = this.kart.runtime.speedSlots[0] === 6;
     const stepResult = this.advance(action);
     const route = stepResult.route;
 
@@ -548,8 +643,9 @@ export class KartEnv {
     } else if (cfg.gaugeRewardLive) {
       // Drift charge gained this step (pendingGauge only grows while drifting).
       const driftGain = Math.max(0, runtime.pendingGauge - this.lastPending);
-      if (cfg.gaugeReward > 0 && driftGain > 0 && !(cfg.gaugeRewardContext && context === "straight-nitro"))
+      if (cfg.gaugeReward > 0 && driftGain > 0 && !(cfg.gaugeRewardContext && context === "straight-nitro")) {
         reward += cfg.gaugeReward * driftGain / gaugeMax;
+      }
     } else {
       // Committed gauge gained this step; a gauge that filled and became a nitro drops back by one full gauge.
       const gained = runtime.committedGauge - this.lastGauge + this.gaugeFills * gaugeMax;
@@ -557,23 +653,61 @@ export class KartEnv {
     }
     this.lastGauge = runtime.committedGauge;
     this.lastPending = runtime.pendingGauge;
+    if (this.msToGo <= 0) {
+      if (this.trackSlide(context)) reward -= cfg.smallSlidePenalty;
+      // Anywhere, corners too: a drag drift (拖飄) through a corner can top it as well.
+      if (this.kart.displaySpeedKmh() > cfg.straightFastKmh) {
+        this.skill.straightFastTicks += 1;
+        reward += cfg.straightSpeedReward * cfg.tickMs / 1000;
+      }
+      if (context !== "corner") {
+        const marks = this.kart.state.drifting === true;
+        if (marks) this.skill.straightMarkTicks += 1;
+        if (marks && context === "straight-nitro") {
+          this.skill.straightNitroMarkTicks += 1;
+          reward -= cfg.straightMarkPenalty * cfg.tickMs / 1000;
+        }
+        if (marks && context === "straight-empty") reward -= cfg.straightEmptyMarkPenalty * cfg.tickMs / 1000;
+        if (inNitro) {
+          this.skill.straightNitroBoostTicks += 1;
+          if (!marks) {
+            this.skill.straightCleanBoostTicks += 1;
+            this.skill.straightCleanBoostSpeedSum += this.kart.displaySpeedKmh();
+          }
+        }
+      }
+      if (this.kart.runtime.speedSlots[0] === 6 && !inNitro) {
+        this.skill.idleNitroTicks += 1;
+        const state = this.kart.runtime.physicsState;
+        if (state === 0 || state === 18) {
+          this.skill.idleNitroFireableTicks += 1;
+          reward -= cfg.idleNitroPenalty * cfg.tickMs / 1000;
+        }
+      }
+    }
+    if (this.input.driftStarts > 0 && context === "straight-empty") reward -= cfg.straightDriftStartCost;
     if (this.input.driftStarts > 0 && context === "straight-nitro") reward -= cfg.straightDriftPenalty;
     const miniBoosts = this.input.miniBoosts;
-    if (!(cfg.miniBoostFirstGaugeOnly && hadFirstFill)) reward += cfg.miniBoostReward * miniBoosts;
+    if (miniBoosts > 0 && context !== "corner") this.skill.straightMiniBoosts += miniBoosts;
+    // No 小噴 reward on a straight with both slots full (or in the endgame): no drifting there at all.
+    // stockBefore: slot 0 before this step (a 小噴 can come from the same press that would have fired it).
+    if (!(cfg.miniBoostFirstGaugeOnly && hadFirstFill) && !(cfg.gaugeRewardContext && context === "straight-nitro")
+      && !(cfg.miniBoostNoStockOnly && (stockBefore || this.kart.runtime.speedSlots[0] === 6)))
+      reward += cfg.miniBoostReward * miniBoosts;
     if (inNitro) reward += cfg.nitroReward * cfg.tickMs / 1000;
     reward += cfg.cornerDriftReward * this.trackSkill(route, inNitro, context);
     // Drift quality: each drift costs a little, re-pressing mid-drift more; a wide mark in a corner pays.
     reward -= cfg.driftStartCost * this.input.driftStarts;
     reward -= cfg.driftRepressCost * this.stepRepresses;
-    if (cfg.driftWidthReward > 0 && this.released && runtime.activeDrift && context === "corner")
+    if (cfg.driftWidthReward > 0 && this.released && this.kart.state.drifting === true && context === "corner")
       reward += cfg.driftWidthReward * this.markWidth() * cfg.tickMs / 1000;
     reward -= cfg.nitroCancelPenalty * this.stepNitroCancels;
     // The start (races and start drills from the start line).
     if (this.official) {
       if (!hadFirstFill && this.skill.firstFillMs >= 0)
-        reward += cfg.firstGaugeReward * Math.max(0, 1 - this.skill.firstFillMs / 1000 / FIRST_GAUGE_HORIZON_S);
+        reward += cfg.firstGaugeReward * Math.max(0, 1 - this.skill.firstFillMs / 1000 / cfg.firstGaugeHorizonS);
       if (!hadFirstNitro && this.skill.firstNitroMs >= 0)
-        reward += cfg.firstNitroReward * Math.max(0, 1 - this.skill.firstNitroMs / 1000 / FIRST_GAUGE_HORIZON_S);
+        reward += cfg.firstNitroReward * Math.max(0, 1 - this.skill.firstNitroMs / 1000 / cfg.firstGaugeHorizonS);
     }
     this.progress = progress;
     this.bestProgress = Math.max(this.bestProgress, progress);
@@ -590,6 +724,8 @@ export class KartEnv {
       return { observation: this.observe(), reward, terminated: false, truncated: false, info };
     }
     this.progressHistory.push(progress);
+    if (this.official && this.last500AtMs < 0 && progress >= this.track.laps * this.track.lapLength - 500)
+      this.last500AtMs = raceTimeMs;
     let terminated = false;
     let truncated = false;
     const stuckTicks = Math.round(cfg.stuckSeconds * 1000 / cfg.tickMs);
@@ -597,6 +733,9 @@ export class KartEnv {
       terminated = true;
       info.endReason = "finished";
       info.finishTimeMs = this.stepper.finishClockMs - COUNTDOWN_MS;
+      const slots = this.kart.runtime.speedSlots;
+      this.skill.finishStock = (slots[0] === 6 ? 1 : 0) + (slots[1] === 6 ? 1 : 0);
+      if (this.last500AtMs >= 0) this.skill.last500Ms = info.finishTimeMs - this.last500AtMs;
     } else if (cfg.wallEndSpeedLossKmh > 0 && wallHit && raceTimeMs > WALL_END_GRACE_MS &&
       speedBefore - this.kart.displaySpeedKmh() >= cfg.wallEndSpeedLossKmh) {
       terminated = true;
@@ -698,10 +837,37 @@ export class KartEnv {
       else if (action.drift !== 1 && last.drift === 1) this.pendingRelease = { atMs: clock, steer: this.driftSteer };
       else { s.driftEndRelease += 1; this.lastEndRelease = true; }
     }
-    if (active) {
+    if (this.kart.state.drifting === true) {
       s.driftTicks += 1;
       s.driftWidthSum += this.markWidth();
     }
+  }
+
+  /**
+   * Slide (tire-mark span) bookkeeping: count it and class it by the gauge it
+   * charged when it ends. True when a small slide off a corner just ended.
+   */
+  private trackSlide(context: DriveContext): boolean {
+    const drifting = this.kart.state.drifting === true;
+    const runtime = this.kart.runtime;
+    // Charge gained this step (pendingGauge grows while the gauge window is open and resets when a new one opens).
+    const gain = Math.max(0, runtime.pendingGauge - this.slidePending);
+    this.slidePending = runtime.pendingGauge;
+    if (drifting && !this.slide) this.slide = { context, gauge: 0 };
+    if (this.slide) this.slide.gauge += gain;
+    if (!drifting && this.slide) {
+      const s = this.skill, gauges = this.slide.gauge / this.kart.tuning.driftMaxGauge;
+      const straight = this.slide.context !== "corner";
+      s.slides += 1;
+      if (gauges < SMALL_DRIFT_GAUGE) s.smallSlides += 1;
+      if (straight) {
+        s.straightSlideGauge += gauges;
+        if (gauges >= BIG_DRIFT_GAUGE) s.bigStraightSlides += 1;
+      }
+      this.slide = undefined;
+      return straight && gauges < SMALL_DRIFT_GAUGE;
+    }
+    return false;
   }
 
   /** The tire-mark gap of the current motion: cos(slip angle), 1 = widest (no slip). */

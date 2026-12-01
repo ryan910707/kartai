@@ -199,6 +199,22 @@ test("小噴：miniBoostReward = 0 時仍會觸發，但不加分", () => {
   assert.equal(results.reduce((n, r) => n + r.info.miniBoosts, 0), 1);
 });
 
+test("小噴：miniBoostNoStockOnly 時手上有氣不給小噴獎勵，沒氣照給", () => {
+  const run = (stock: boolean) => {
+    const env = new KartEnv(track, { miniBoostReward: 10, miniBoostNoStockOnly: true });
+    env.reset({ official: true });
+    if (stock) env.kart.runtime.speedSlots[0] = 6;
+    const results = driftThenMiniBoost(env);
+    const index = results.findIndex(r => r.info.miniBoosts > 0);
+    assert.ok(index > 0, "要觸發小噴");
+    const r = results[index]!;
+    assert.ok(!r.info.wallHit);
+    return r.reward - (r.info.progress - results[index - 1]!.info.progress);
+  };
+  assert.ok(Math.abs(run(true)) < 1e-9, "有氣：不加分");
+  assert.ok(Math.abs(run(false) - 10) < 1e-9, "沒氣：加 10");
+});
+
 test("輸入：同時按方向和漂移會觸發 drift-start，再按油門送出 forward-down", () => {
   const env = new KartEnv(track);
   env.reset({ official: true });

@@ -80,15 +80,17 @@ async function handle(request: any): Promise<void> {
     case "init": {
       track = await loadTrack(request.track);
       const count = request.numEnvs ?? 1;
-      const kart = await resolveKartConfig(request.kartId ?? DEFAULT_KART_ID);
-      const config: Partial<EnvConfig> = { ...(request.config ?? {}), kart };
+      // config.flyingPet: a pet folder name (e.g. "dragon") or empty for none; it shapes the kart, not the env.
+      const { flyingPet, ...envConfig } = request.config ?? {};
+      const kart = await resolveKartConfig(request.kartId ?? DEFAULT_KART_ID, 7, flyingPet || undefined);
+      const config: Partial<EnvConfig> = { ...envConfig, kart };
       envs = Array.from({ length: count }, (_, i) =>
         new KartEnv(track!, { ...config, seed: (request.seed ?? 1) * 1000 + i }));
       stats = envs.map(freshStats);
       send({
         ok: true, numEnvs: count, obsSize: OBS_SIZE, actionDims: ACTION_DIMS,
         track: { id: track.trackId, laps: track.laps, lapLength: track.lapLength },
-        kart: { kartId: kart.kartId, engineGrade: kart.engineGrade, visual: kart.visual },
+        kart: { kartId: kart.kartId, engineGrade: kart.engineGrade, visual: kart.visual, flyingPet: kart.flyingPet ?? null },
         config: envs[0]!.config,
       });
       return;

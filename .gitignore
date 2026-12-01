@@ -8,3 +8,5 @@ __pycache__/
 node_modules/
 *.log
 .DS_Store
+# Experiment scripts
+sim/scratch/

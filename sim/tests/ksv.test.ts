@@ -9,6 +9,7 @@ import { KartEnv, COUNTDOWN_MS, TRACE_EVENT, type TraceFrame } from "../env.ts";
 import { scriptedAction } from "../scripted-driver.ts";
 import { decodeKeyLog, decodeKsv, traceToKsv } from "../ksv.ts";
 import { rerunKeyLog } from "../replay-check.ts";
+import { resolveKartConfig } from "../kart.ts";
 
 const TRACK_ID = "village_I04";
 const track = await loadTrack(TRACK_ID);
@@ -149,6 +150,28 @@ test("真實回放：環境先跑過別局（訓練時的評估環境就是這�
   const result = await rerunKeyLog(track, decodeKeyLog((await decodeKsv(ksv, TRACK_ID)).description)!);
   assert.equal(result.maxDeviation, 0);
   assert.equal(result.finishMs, r.info.finishTimeMs);
+});
+
+test("真實回放：帶飛寵的回放，重跑時也套用同樣的起步加速，偏差 0", async () => {
+  const kart = await resolveKartConfig(1587, 7, "dragon");
+  const petEnv = new KartEnv(track, { kart });
+  petEnv.reset({ official: true, recordTrace: true });
+  let r;
+  do r = petEnv.step(scriptedAction(petEnv));
+  while (!r.terminated && !r.truncated);
+  const sim = petEnv.replaySimConfig();
+  assert.equal(sim.flyingPet?.folder, "dragon");
+  const ksv = await traceToKsv(petEnv.getTrace()!, { trackId: TRACK_ID, kartId: 1587,
+    elapsedMs: r.info.finishTimeMs ?? r.info.raceTimeMs, sim });
+  const log = decodeKeyLog((await decodeKsv(ksv, TRACK_ID)).description)!;
+  assert.equal(log.sim?.flyingPet?.startForwardAccelItem, 3604);
+  const result = await rerunKeyLog(track, log);
+  assert.equal(result.maxDeviation, 0);
+  assert.ok(result.checkpointsChecked > 10);
+  // Without the pet the same keys drift off: the pet really is part of the re-run.
+  const { flyingPet: _drop, ...noPet } = log.sim!;
+  const off = await rerunKeyLog(track, { ...log, sim: noPet });
+  assert.ok(off.maxDeviation > 1, `沒有飛寵時偏差 ${off.maxDeviation}`);
 });
 
 test("碰撞箱：1587 用規格表的真實尺寸，不是佔位值", () => {

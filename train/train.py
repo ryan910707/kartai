@@ -54,25 +54,46 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--note", default="")
     # Reward and episode settings (passed to the Node environment)
     p.add_argument("--wall-penalty", type=float, default=0.4)
-    p.add_argument("--gauge-reward", type=float, default=30.0, help="集滿一管算幾公尺（0 = 關；2026-11-30 起 100 → 30）")
+    p.add_argument("--gauge-reward", type=float, default=30.0,
+                   help="集滿一管算幾公尺（0 = 關；2026-11-30 起 100 → 30；F4 試過 5，氮氣覆蓋掉到 75%，F5 改回 30）")
     p.add_argument("--mini-boost-reward", type=float, default=10.0, help="每次小噴加幾公尺（2026-12-01 起 5 → 10）")
-    p.add_argument("--mini-boost-first-gauge-only", action=argparse.BooleanOptionalAction, default=True,
-                   help="小噴獎勵只在第一管之前給（--no-mini-boost-first-gauge-only 全程都給）")
+    p.add_argument("--mini-boost-first-gauge-only", action=argparse.BooleanOptionalAction, default=False,
+                   help="小噴獎勵只在第一管之前給（F5 起預設全程都給，獎勵斷位 + 小噴；兩格滿的直線和終盤不給）")
+    p.add_argument("--mini-boost-no-stock-only", action=argparse.BooleanOptionalAction, default=True,
+                   help="小噴獎勵只在手上沒有氮氣時給：有氣就該噴，不該留著換小噴（F9 起；F7 留氣刷小噴）")
+    p.add_argument("--straight-mark-penalty", type=float, default=10.0,
+                   help="兩格都滿（或終盤）的直線上，每秒有胎痕扣幾公尺（0 = 關；F9 起；按秒算，一直甩不斷也會扣）")
+    p.add_argument("--straight-empty-mark-penalty", type=float, default=0.0,
+                   help="沒滿兩格的直線上，每秒有胎痕扣幾公尺（0 = 關）：集氣好的斷位抵得過，拖很久集不到氣的不划算")
+    p.add_argument("--straight-speed-reward", type=float, default=0.0,
+                   help="時速超過 --straight-fast-kmh 時每秒加幾公尺，彎道也算（拖飄過彎也會超過）（0 = 關；F11 試 10）")
+    p.add_argument("--straight-fast-kmh", type=float, default=280.0, help="直線高速獎勵的門檻時速")
+    p.add_argument("--small-drift-penalty", type=float, default=8.0,
+                   help="直線上一段胎痕結束時集氣不到 0.15 管（小甩尾），扣幾公尺（0 = 關；F6 起）")
+    p.add_argument("--idle-nitro-penalty", type=float, default=10.0,
+                   help="手上有氮氣、沒在噴、而且當下按得出來（不在大甩尾後 0.5 秒的鎖定窗口），每秒扣幾公尺（F6 起）")
+    p.add_argument("--flying-pet", default="dragon",
+                   help="飛寵資料夾名稱（預設 dragon：起步加速最強一級 1300/1300、沒有其他能力）；空字串 = 不帶飛寵")
+    p.add_argument("--straight-drift-cost", type=float, default=0.0,
+                   help="在沒滿兩格的直線上每開始一次甩尾扣幾公尺：甩尾要集到夠多的氣才划算（集氣 30 時至少 0.1 管），"
+                        "擦一下的小甩尾就虧（0 = 關）")
     p.add_argument("--wall-end", type=float, default=15.0,
                    help="訓練局撞牆一步掉速 ≥ 幾 km/h 就結束這一局（0 = 關；正式計時永遠跑完）")
     p.add_argument("--nitro-cancel-penalty", type=float, default=5.0, help="噴射中放開 ↑ 取消噴射，每次扣幾公尺")
     # Drift quality
-    p.add_argument("--drift-start-cost", type=float, default=0.2, help="每開始一次甩尾扣幾公尺（2026-12-01 起 0.5 → 0.2）")
+    p.add_argument("--drift-start-cost", type=float, default=0.0, help="每開始一次甩尾扣幾公尺（0.5 → 0.2，F6 起 0：小甩尾改由 --small-drift-penalty 處理）")
     p.add_argument("--drift-repress-cost", type=float, default=1.0, help="甩尾中重按甩尾鍵，每次扣幾公尺")
-    p.add_argument("--drift-width-reward", type=float, default=5.0,
-                   help="彎道內甩尾每秒加幾公尺 × 胎痕寬度（cos 側滑角）")
+    p.add_argument("--drift-width-reward", type=float, default=0.0,
+                   help="彎道內甩尾每秒加幾公尺 × 胎痕寬度（cos 側滑角）；F9 起 5 → 0：按甩尾秒數給分，F7 因此 93% 的時間都在甩")
     # Start drill and start rewards
     p.add_argument("--start-drill", type=float, default=0.2, help="訓練局裡起步訓練場的比例")
-    p.add_argument("--start-drill-seconds", type=float, default=12.0, help="起步訓練場在 GO 後幾秒結束")
-    p.add_argument("--first-gauge-reward", type=float, default=20.0,
-                   help="第一管集滿加幾公尺，GO 後 12 秒才集滿就是 0")
+    p.add_argument("--start-drill-seconds", type=float, default=5.0, help="起步訓練場在 GO 後幾秒結束，也是「起步 N 秒」距離指標的秒數（F6 起 12 → 5）")
+    p.add_argument("--first-gauge-reward", type=float, default=40.0,
+                   help="第一管集滿加幾公尺，越早越多，GO 後 --first-gauge-horizon 秒才集滿就是 0（F4 起 20 → 40）")
     p.add_argument("--first-nitro-reward", type=float, default=20.0,
-                   help="第一次噴出氮氣加幾公尺，越早越多，GO 後 12 秒才噴就是 0")
+                   help="第一次噴出氮氣加幾公尺，越早越多，GO 後 --first-gauge-horizon 秒才噴就是 0")
+    p.add_argument("--first-gauge-horizon", type=float, default=6.0,
+                   help="第一管、第一次噴氮氣的獎勵在 GO 後幾秒降到 0（F4 起 12 → 6，鼓勵起步加速期間就甩尾存氣）")
     p.add_argument("--corner-lead-in", type=float, default=50.0,
                    help="彎道從曲率開始前幾公尺就算（甩尾率、彎道獎勵、直線規則；2026-12-01 起 10 → 50）")
     p.add_argument("--official-start", type=float, default=0.25, help="從正式起點出發的比例")
@@ -80,7 +101,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--nitro-reward", type=float, default=2.0, help="R1：噴射中每秒加幾公尺（0 = 關）")
     p.add_argument("--gauge-live", action=argparse.BooleanOptionalAction, default=True,
                    help="R2：集氣獎勵連甩尾中未結算的集氣一起算（--no-gauge-live 關閉）")
-    p.add_argument("--corner-drift-reward", type=float, default=5.0, help="R5：每個彎第一次甩尾加幾公尺（0 = 關）")
+    p.add_argument("--corner-drift-reward", type=float, default=0.0,
+                   help="R5：每個彎第一次甩尾加幾公尺（0 = 關；F6 起 5 → 0，避免進彎前先點一個小甩尾領分）")
     p.add_argument("--gauge-context", action=argparse.BooleanOptionalAction, default=True,
                    help="直線上手上有存氣時甩尾不給集氣獎勵；彎道和沒存氣的直線（斷位，噴射中也算）照給（--no-gauge-context 關閉）")
     p.add_argument("--straight-drift-penalty", type=float, default=1.0,
@@ -107,16 +129,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--gate-corner", type=float, default=0.9, help="門檻：彎道甩尾率")
     p.add_argument("--gate-drifts-per-corner", type=float, default=2.0, help="門檻：每彎甩尾次數最多幾次")
     p.add_argument("--gate-start-progress", type=float, default=0.95,
-                   help="門檻：GO 後 12 秒距離至少是目前最好的幾倍")
+                   help="門檻：起步 N 秒（--start-drill-seconds）距離至少是目前最好的幾倍")
     p.add_argument("--gate-start-boost", action="store_true", help="門檻也要求按出起步加速（預設不要求）")
     # PPO
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--ent", type=float, default=0.01, help="探索力度（entropy 係數）")
     p.add_argument("--ent-final", type=float, default=None, help="entropy 係數隨訓練時間線性降到這個值（不填就固定）")
-    p.add_argument("--gamma", type=float, default=0.995)
+    p.add_argument("--gamma", type=float, default=0.995, help="未來獎勵的折扣（約看 6 秒；F4 試過 0.997）")
+    p.add_argument("--gae-lambda", type=float, default=0.95, help="GAE λ（越大越看實際結果、越少靠價值網路猜；F4 試過 0.98）")
     p.add_argument("--n-steps", type=int, default=256, help="每個環境每次收集幾步")
     p.add_argument("--batch-size", type=int, default=2048)
     p.add_argument("--n-epochs", type=int, default=10)
+    p.add_argument("--update-threads", type=int, default=4,
+                   help="PPO 更新時 PyTorch 用幾個執行緒（更新時 worker 都在等，可以多用；收集資料時固定 2 個）")
     p.add_argument("--seed", type=int, default=1)
     # Parallelism
     p.add_argument("--workers", type=int, default=max(1, min(8, (os.cpu_count() or 4) - 2)))
@@ -145,6 +170,15 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "practiceNitros": args.practice_nitros,
         "practiceSpeedKmh": args.practice_speed,
         "miniBoostFirstGaugeOnly": args.mini_boost_first_gauge_only,
+        "miniBoostNoStockOnly": args.mini_boost_no_stock_only,
+        "straightMarkPenalty": args.straight_mark_penalty,
+        "straightEmptyMarkPenalty": args.straight_empty_mark_penalty,
+        "straightSpeedReward": args.straight_speed_reward,
+        "straightFastKmh": args.straight_fast_kmh,
+        "straightDriftStartCost": args.straight_drift_cost,
+        "smallSlidePenalty": args.small_drift_penalty,
+        "idleNitroPenalty": args.idle_nitro_penalty,
+        "flyingPet": args.flying_pet,
         "wallEndSpeedLossKmh": args.wall_end,
         "nitroCancelPenalty": args.nitro_cancel_penalty,
         "driftStartCost": args.drift_start_cost,
@@ -153,6 +187,7 @@ def env_config(args: argparse.Namespace) -> dict[str, Any]:
         "startDrillProbability": args.start_drill,
         "startDrillSeconds": args.start_drill_seconds,
         "firstGaugeReward": args.first_gauge_reward,
+        "firstGaugeHorizonS": args.first_gauge_horizon,
         "firstNitroReward": args.first_nitro_reward,
         "cornerLeadInMeters": args.corner_lead_in,
     }
@@ -164,9 +199,14 @@ def eval_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 # Reward terms that only guide learning; --shaping-anneal scales them down to 0.
+# PyTorch threads while the workers step (the update uses --update-threads).
+ROLLOUT_THREADS = 2
+
 SHAPING_KEYS = ("gaugeReward", "miniBoostReward", "nitroReward", "cornerDriftReward",
                 "nitroCancelPenalty", "driftStartCost", "driftRepressCost", "driftWidthReward",
-                "firstGaugeReward", "firstNitroReward")
+                "firstGaugeReward", "firstNitroReward", "straightDriftStartCost", "smallSlidePenalty",
+                "idleNitroPenalty", "straightMarkPenalty", "straightEmptyMarkPenalty",
+                "straightSpeedReward")
 
 
 def shaping_scale(anneal: list[float] | None, fraction: float) -> float:
@@ -268,8 +308,23 @@ def skill_summary(episodes: list[dict[str, Any]]) -> dict[str, Any]:
         # Drift quality
         "markWidth": ratio(total("driftWidthSum"), total("driftTicks")),
         "driftsPerCorner": ratio(total("cornerDriftStarts"), total("cornersPassed")),
-        "driftSec": ratio(total("driftTicks") * 0.032, total("drifts")),
+        "driftSec": ratio(total("driftTicks") * 0.032, total("slides")),
         "driftRepressesPerEpisode": round(total("driftRepresses") / n, 2) if n else None,
+        "slidesPerEpisode": round(total("slides") / n, 2) if n else None,
+        "smallSlidesPerEpisode": round(total("smallSlides") / n, 2) if n else None,
+        "bigStraightSlidesPerEpisode": round(total("bigStraightSlides") / n, 2) if n else None,
+        "straightSlideGaugePerEpisode": round(total("straightSlideGauge") / n, 2) if n else None,
+        "straightMiniBoostsPerEpisode": round(total("straightMiniBoosts") / n, 2) if n else None,
+        "markShare": ratio(total("driftTicks"), total("raceTicks")),
+        "straightMarkSecPerEpisode": round(total("straightMarkTicks") * 0.032 / n, 2) if n else None,
+        "straightNitroMarkSecPerEpisode": round(total("straightNitroMarkTicks") * 0.032 / n, 2) if n else None,
+        "straightCleanBoostShare": ratio(total("straightCleanBoostTicks"), total("straightNitroBoostTicks")),
+        "straightFastSecPerEpisode": round(total("straightFastTicks") * 0.032 / n, 2) if n else None,
+        "straightCleanBoostKmh": ratio(total("straightCleanBoostSpeedSum"), total("straightCleanBoostTicks")),
+        "idleNitroSecPerEpisode": round(total("idleNitroTicks") * 0.032 / n, 2) if n else None,
+        "idleNitroFireableSecPerEpisode": round(total("idleNitroFireableTicks") * 0.032 / n, 2) if n else None,
+        "finishStock": median([e["finishStock"] for e in episodes if e.get("finishStock", -1) >= 0]),
+        "last500Sec": median([e["last500Ms"] for e in episodes if e.get("last500Ms", -1) >= 0], 1000),
         "driftEnds": {k: round(total(f"driftEnd{v}") / n, 2) if n else None
                       for k, v in (("counterSteer", "CounterSteer"), ("counterDrift", "CounterDrift"),
                                    ("release", "Release"), ("wall", "Wall"))},
@@ -305,6 +360,16 @@ class RoundCallback(BaseCallback):
         self.shaping = 1.0
         self.gate = AnnealGate(args) if args.shaping_anneal and args.anneal_gate else None
         self.last_fraction = 0.0
+        # Wall-clock split of each round (awake seconds): collecting steps, PPO updates, the timed race.
+        self.timing = {"rolloutSec": 0.0, "updateSec": 0.0}
+        self.mark: tuple[str, float] | None = None
+
+    def _lap(self, phase: str | None) -> None:
+        """Close the running phase (if any) and start `phase` (None = none, e.g. the timed race)."""
+        now = awake_clock()
+        if self.mark is not None:
+            self.timing[self.mark[0]] += now - self.mark[1]
+        self.mark = (phase, now) if phase else None
 
     def apply_schedules(self, fraction: float, result: dict[str, Any] | None = None,
                         skill: dict[str, Any] | None = None) -> None:
@@ -342,12 +407,17 @@ class RoundCallback(BaseCallback):
 
     def _on_rollout_end(self) -> None:
         self.updates += 1
+        self._lap("updateSec")
+        # The workers wait during the update: let PyTorch use more cores (speed only, same algorithm).
+        torch.set_num_threads(self.args.update_threads)
 
     def _on_rollout_start(self) -> None:
         # The first call happens before any update; evaluate after every N updates.
-        if self.updates == 0 or self.updates % self.args.updates_per_round != 0:
-            return
-        self.run_round()
+        if not (self.updates == 0 or self.updates % self.args.updates_per_round != 0):
+            self._lap(None)
+            self.run_round()
+        self._lap("rolloutSec")
+        torch.set_num_threads(ROLLOUT_THREADS)
 
     def _on_training_end(self) -> None:
         self.run_round()
@@ -359,6 +429,7 @@ class RoundCallback(BaseCallback):
         steps = self.num_timesteps - self.steps_at_round
         sim_speed = steps / max(1e-6, now - self.time_at_round)
 
+        eval_started = awake_clock()
         result = run_official_race(self.model, self.eval_env, record_trace=True)
         eval_skill = skill_summary([result]) if "raceTicks" in result else None
         self.apply_schedules((now - self.started) / max(1e-6, self.deadline - self.started), result, eval_skill)
@@ -389,6 +460,8 @@ class RoundCallback(BaseCallback):
             "timesteps": self.num_timesteps,
             "simStepsPerSec": round(sim_speed),
             "simSpeedX": round(sim_speed * 0.032, 1),
+            "timing": {**{k: round(v, 2) for k, v in self.timing.items()},
+                       "evalSec": round(awake_clock() - eval_started, 2)},
             "eval": result,
             "improved": improved,
             "bestMs": self.best_ms,
@@ -415,20 +488,21 @@ class RoundCallback(BaseCallback):
             "entCoef": round(float(self.model.ent_coef), 5),
         }
         self.metrics.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self.timing = {k: 0.0 for k in self.timing}
         self.metrics.flush()
 
         verdict = f"完賽 {time_ms / 1000:.2f}s" if finished else f"未完賽（{result['endReason']}，{result['progress']:.0f} m）"
         best = f"{self.best_ms / 1000:.2f}s" if self.best_ms else "—"
         print(f"[第 {self.round} 輪] {record['elapsedSec'] / 60:5.1f} 分  {self.num_timesteps:>10,} 步  "
               f"{sim_speed:,.0f} 步/秒  正式計時：{verdict}{'  ★ 新紀錄' if improved else ''}  最佳 {best}  "
-              f"訓練局數 {len(self.episodes)}{skill_line(record['evalSkill'])}{gate_line(self.gate, self.shaping)}",
+              f"訓練局數 {len(self.episodes)}{skill_line(record['evalSkill'], self.args.start_drill_seconds)}{gate_line(self.gate, self.shaping)}",
               flush=True)
         self.episodes.clear()
         self.steps_at_round = self.num_timesteps
         self.time_at_round = awake_clock()
 
 
-def skill_line(skill: dict[str, Any] | None) -> str:
+def skill_line(skill: dict[str, Any] | None, start_seconds: float = 5.0) -> str:
     if not skill:
         return ""
     pct = lambda v: f"{v * 100:.0f}%" if v is not None else "—"
@@ -436,13 +510,21 @@ def skill_line(skill: dict[str, Any] | None) -> str:
             f"  彎道甩尾 {pct(skill['cornerDriftRate'])}"
             f"  直線有氣甩尾 {skill.get('straightNitroDriftStartsPerEpisode', '—')} 次"
             f"  胎痕寬度 {pct(skill.get('markWidth'))}  每彎甩尾 {skill.get('driftsPerCorner', '—')}"
-            f"  起步 12 秒 {skill.get('startProgressM', '—')} m")
+            f"  小甩尾 {skill.get('smallSlidesPerEpisode', '—')}/{skill.get('slidesPerEpisode', '—')}"
+            f"  斷位 {skill.get('bigStraightSlidesPerEpisode', '—')}"
+            f"  有氣沒噴 {skill.get('idleNitroSecPerEpisode', '—')} s（可噴 {skill.get('idleNitroFireableSecPerEpisode', '—')} s）"
+            f"  斷位小噴 {skill.get('straightMiniBoostsPerEpisode', '—')}"
+            f"  有胎痕 {pct(skill.get('markShare'))}  直線胎痕 {skill.get('straightMarkSecPerEpisode', '—')} s"
+            f"（兩格滿 {skill.get('straightNitroMarkSecPerEpisode', '—')} s）"
+            f"  直線噴射不甩 {pct(skill.get('straightCleanBoostShare'))}"
+            f"  超過 280 {skill.get('straightFastSecPerEpisode', '—')} s"
+            f"  起步 {start_seconds:g} 秒 {skill.get('startProgressM', '—')} m")
 
 
 GATE_TEXT = {"waiting": "技巧未達標，遞減未開始", "annealing": "遞減中", "paused": "技巧退步，遞減暫停",
              "done": "遞減完成"}
 CHECK_TEXT = {"finished": "完賽", "nitro": "氮氣覆蓋", "corner": "彎道甩尾", "driftsPerCorner": "每彎甩尾",
-              "start": "起步 12 秒", "startBoost": "起步加速"}
+              "start": "起步距離", "startBoost": "起步加速"}
 
 
 def gate_line(gate: AnnealGate | None, scale: float) -> str:
@@ -490,7 +572,7 @@ def keep_awake() -> None:
 def train(args: argparse.Namespace, name: str, run_dir: Path) -> float | None:
     keep_awake()
 
-    torch.set_num_threads(2)   # leave the cores to the Node workers
+    torch.set_num_threads(ROLLOUT_THREADS)   # leave the cores to the Node workers
     config = env_config(args)
     print(f"啟動 {args.workers} 個 worker × {args.envs_per_worker} 個環境 …", flush=True)
     vec_env = KartVecEnv(args.track, args.workers, args.envs_per_worker, args.seed, config, args.kart_id)
@@ -500,7 +582,7 @@ def train(args: argparse.Namespace, name: str, run_dir: Path) -> float | None:
     best_ms = None
     try:
         ppo_kwargs = dict(
-            learning_rate=args.lr, ent_coef=args.ent, gamma=args.gamma, gae_lambda=0.95,
+            learning_rate=args.lr, ent_coef=args.ent, gamma=args.gamma, gae_lambda=args.gae_lambda,
             n_steps=args.n_steps, batch_size=args.batch_size, n_epochs=args.n_epochs,
             seed=args.seed, device="cpu", verbose=0,
         )
